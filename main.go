@@ -2,27 +2,23 @@ package main
 
 import (
 	"fmt"
-	"io/ioutil"
-	"os"
-	"strings"
+	converter "github.com/Raeyaan/php-to-golang-converter/Converter"
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Println("input a PHP file.")
-		return
-	}
+	phpCode := `<?php
+echo "Hello, World!";
+$x = 42;
+echo $x;
+?>`
 
-	filePath := os.Args[1]
-	content, err := ioutil.ReadFile(filePath)
+	conv := converter.NewConverter()
+	goCode, err := conv.ConvertPHPToGo(phpCode)
 	if err != nil {
-		fmt.Printf("Error reading file: %v\n", err)
+		fmt.Printf("Error converting PHP to Go: %v\n", err)
 		return
 	}
 
-	if strings.Contains(string(content), "<?") {
-		fmt.Println("contains PHP opening tag '<?' .")
-	} else {
-		fmt.Println("does not contain PHP opening tag '<?' .")
-	}
+	fmt.Println("Converted Go code:")
+	fmt.Println(goCode)
 }

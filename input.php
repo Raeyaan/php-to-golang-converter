@@ -1,3 +1,5 @@
 <?php
-echo "Hello, world!";
+echo "Hello, World!";
+$x = 42;
+echo $x;
 ?>
