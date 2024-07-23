@@ -1,0 +1,4 @@
+Add support for function declarations:
+
+Convert PHP function parameters to Go function parameters
+Handle return types

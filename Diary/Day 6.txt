@@ -1,0 +1,5 @@
+Implement basic type conversion:
+
+Convert PHP array to Go slice
+Handle PHP associative arrays as Go maps
+Convert basic PHP types to Go types
