@@ -2,14 +2,16 @@ package converter
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
+
 	"github.com/z7zmey/php-parser/node"
 	"github.com/z7zmey/php-parser/node/expr"
 	"github.com/z7zmey/php-parser/node/expr/assign"
+	"github.com/z7zmey/php-parser/node/name"
 	"github.com/z7zmey/php-parser/node/scalar"
 	"github.com/z7zmey/php-parser/node/stmt"
 	"github.com/z7zmey/php-parser/parser"
-	"reflect"
-	"strings"
 )
 
 type Converter struct {
@@ -29,23 +31,31 @@ func (c *Converter) ConvertPHPToGo(phpCode string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to create PHP parser: %v", err)
 	}
-
 	phpParser.Parse()
 
 	errs := phpParser.GetErrors()
 	if len(errs) > 0 {
 		return "", fmt.Errorf("failed to parse PHP code: %v", errs)
 	}
-
 	rootNode, ok := phpParser.GetRootNode().(*node.Root)
 	if !ok || rootNode == nil {
 		return "", fmt.Errorf("failed to assert root node type or root node is nil")
 	}
+
 	c.phpAST = rootNode
 
-	// Start conversion
 	var goCode strings.Builder
 	goCode.WriteString("package main\n\n")
+
+	// Add imports
+	var imports strings.Builder
+	if len(c.imports) > 0 {
+		goCode.WriteString("import (\n")
+		for pkg := range c.imports {
+			goCode.WriteString(fmt.Sprintf("\t%q\n", pkg))
+		}
+		goCode.WriteString(")\n\n")
+	}
 
 	// Convert nodes
 	for _, stmt := range c.phpAST.Stmts {
@@ -59,7 +69,7 @@ func (c *Converter) ConvertPHPToGo(phpCode string) (string, error) {
 		}
 	}
 
-	return goCode.String(), nil
+	return imports.String() + goCode.String(), nil
 }
 
 func (c *Converter) convertStatement(phpStmt node.Node) string {
@@ -68,6 +78,16 @@ func (c *Converter) convertStatement(phpStmt node.Node) string {
 		return c.convertEchoStatement(s)
 	case *stmt.Expression:
 		return c.convertExpressionStatement(s)
+	case *stmt.Class:
+		return c.convertClassDeclaration(s)
+	case *stmt.If:
+		return c.convertIfStatement(s)
+	case *stmt.For:
+		return c.convertForStatement(s)
+	case *stmt.While:
+		return c.convertWhileStatement(s)
+	case *stmt.Function:
+		return c.convertFunctionDecl(s)
 	default:
 		return fmt.Sprintf("// Unhandled statement type: %T\n", s)
 	}
@@ -96,15 +116,62 @@ func (c *Converter) convertExpression(phpExpr node.Node) string {
 		return e.VarName.(*node.Identifier).Value
 	case *assign.Assign:
 		return c.convertAssignExpression(e)
+	case *expr.New:
+		return c.convertNewExpression(e)
+	case *expr.MethodCall:
+		return c.convertMethodCall(e)
+	case *expr.FunctionCall:
+		return c.convertFunctionCall(e)
+	case *expr.PropertyFetch:
+		return c.convertPropertyFetch(e)
+	case *name.Name:
+		return e.Parts[0].(*name.NamePart).Value
+	case *node.Argument:
+		return c.convertExpression(e.Expr)
 	default:
 		return fmt.Sprintf("/* Unhandled expression type: %T */", e)
 	}
+}
+
+func (c *Converter) convertPropertyFetch(p *expr.PropertyFetch) string {
+	variable := c.convertExpression(p.Variable)
+	property := p.Property.(*node.Identifier).Value
+	return fmt.Sprintf("%s.%s", variable, property)
 }
 
 func (c *Converter) convertAssignExpression(assign *assign.Assign) string {
 	varName := c.convertExpression(assign.Variable)
 	value := c.convertExpression(assign.Expression)
 	return fmt.Sprintf("%s := %s", varName, value)
+}
+
+func (c *Converter) convertNewExpression(new *expr.New) string {
+	className := c.convertExpression(new.Class)
+	return fmt.Sprintf("&%s{}", className)
+}
+
+func (c *Converter) convertMethodCall(call *expr.MethodCall) string {
+	object := c.convertExpression(call.Variable)
+	method := call.Method.(*node.Identifier).Value
+	args := c.convertExpressionList(call.ArgumentList.Arguments)
+	return fmt.Sprintf("%s.%s(%s)", object, method, strings.Join(args, ", "))
+}
+
+func (c *Converter) convertFunctionCall(call *expr.FunctionCall) string {
+	function := c.convertExpression(call.Function)
+	args := make([]string, len(call.ArgumentList.Arguments))
+	for i, arg := range call.ArgumentList.Arguments {
+		args[i] = c.convertExpression(arg)
+	}
+	return fmt.Sprintf("%s(%s)", function, strings.Join(args, ", "))
+}
+
+func (c *Converter) convertExpressionList(exprs []node.Node) []string {
+	var converted []string
+	for _, expr := range exprs {
+		converted = append(converted, c.convertExpression(expr))
+	}
+	return converted
 }
 
 func (c *Converter) convertIfStatement(s *stmt.If) string {
@@ -132,7 +199,6 @@ func (c *Converter) convertFunctionDecl(f *stmt.Function) string {
 	params := c.convertFunctionParams(f.Params)
 	returnType := c.convertReturnType(f.ReturnType)
 	body := c.convertFunctionBody(f.Stmts)
-
 	return fmt.Sprintf("func %s(%s) %s {\n%s\n}", name, params, returnType, body)
 }
 
@@ -200,7 +266,6 @@ func (c *Converter) convertArrayExpression(a *expr.Array) string {
 			}
 		}
 	}
-
 	if len(elements) > 0 && strings.Contains(elements[0], ":") {
 		// It's likely a map
 		return fmt.Sprintf("map[string]interface{}{\n%s\n}", strings.Join(elements, ",\n"))
@@ -213,7 +278,6 @@ func (c *Converter) convertClassDeclaration(class *stmt.Class) string {
 	name := class.ClassName.(*node.Identifier).Value
 	fields := c.convertClassFields(class.Stmts)
 	methods := c.convertClassMethods(class.Stmts)
-
 	return fmt.Sprintf("type %s struct {\n%s\n}\n\n%s", name, fields, methods)
 }
 
@@ -261,6 +325,7 @@ func (c *Converter) convertClassFields(stmts []node.Node) string {
 	}
 	return strings.Join(fields, "\n")
 }
+
 func (c *Converter) convertClassMethods(stmts []node.Node) string {
 	var methods strings.Builder
 	for _, stmt := range stmts {
