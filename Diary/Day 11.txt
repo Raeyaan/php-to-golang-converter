@@ -1,0 +1,2 @@
+Reading  about working of Switch,If else, For , Pointers, Arrays, Slices, structs , range and maps to understand them more clearly
+

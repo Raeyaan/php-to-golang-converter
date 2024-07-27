@@ -1,0 +1,1 @@
+Reading  about working of Functions, Methods(Functions with pointer receivers that acts as class) and Interfaces and how they are implemented in Go

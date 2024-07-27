@@ -1,0 +1,1 @@
+Learning about Type Parameters, Generic types, Stinger and error interfaces, Goroutines and channels
