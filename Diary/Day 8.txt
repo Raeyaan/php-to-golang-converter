@@ -1,1 +1,0 @@
-Implemented error logging in main file

@@ -1,5 +1,0 @@
-Add support for class conversion:
-
-Convert PHP classes to Go structs
-Handle method conversion
-Basic support for inheritance (composition in Go)
