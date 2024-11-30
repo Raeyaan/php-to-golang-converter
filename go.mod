@@ -1,5 +1,3 @@
-module github.com/Raeyaan/php-to-golang-converter
+module Transpiler
 
-go 1.22.5
-
-require github.com/z7zmey/php-parser v0.7.2
+go 1.23rc1

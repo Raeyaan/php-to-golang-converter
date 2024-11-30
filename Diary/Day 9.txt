@@ -1,1 +1,0 @@
-Created functions for method and function call as well as property identification

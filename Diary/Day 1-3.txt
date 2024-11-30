@@ -1,8 +1,0 @@
-Studied the official material at go.dev
-Learned syntax and installation.
-Created a simple script that reads a PHP file with error handling.
-To test it, go run main.go input.php.
-
-Set up the project structure and basic Go files.
-Implement a simple PHP parser using a third-party library (like github.com/z7zmey/php-parser).
-Create a basic converter structure and start with simple conversions.
