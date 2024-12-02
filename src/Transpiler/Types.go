@@ -69,6 +69,8 @@ const (
 	TokenFunctionDeclaration
 	TokenFunctionName
 	TokenFunctionCall
+	TokenArrayKey
+	TokenOperator
 )
 
 type Node struct {

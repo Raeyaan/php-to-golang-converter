@@ -3,6 +3,7 @@ package Transpiler
 
 import (
 	"errors"
+	"strings"
 	"unicode"
 )
 
@@ -95,7 +96,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			//r
 		case char == '$' && !l.inString && !l.inComment && !l.multiLineComment:
 
-			if l.current == "" && l.checkVariableMethodCall(i) && l.tokens[len(l.tokens)-1].Type != TokenVisibility {
+			if l.current == "" && l.checkPointerReceiverCall(i) && l.tokens[len(l.tokens)-1].Type != TokenVisibility {
 				//l.inVarMethPRCall = true
 				l.tokens = append(l.tokens, Token{Type: TokenPointerReceiverCall, Value: ""})
 				i += 5
@@ -132,7 +133,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 					}
 				}
 
-			} else if l.current == "" && !l.checkVariableMethodCall(i) && l.tokens[len(l.tokens)-1].Type == TokenVisibility {
+			} else if l.current == "" && !l.checkPointerReceiverCall(i) && l.tokens[len(l.tokens)-1].Type == TokenVisibility {
 				l.inVariableDeclaration = true
 				i++
 			} else {
@@ -142,7 +143,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 
 		case l.inVariableDeclaration || l.inVariableCall:
 			if l.current == "" && unicode.IsDigit(char) {
-				return nil, errors.New("Variable name cannot start with a number")
+				return nil, errors.New("variable name cannot start with a number")
 			}
 			if unicode.IsLetter(char) || char == '_' || unicode.IsDigit(char) {
 				l.current += string(char)
@@ -159,8 +160,9 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			}
 
 		case l.arrayElement:
-			if char == ')' {
+			if char == ';' {
 				l.arrayElement = false
+				continue
 			} else if char == ',' {
 				l.tokens = append(l.tokens, Token{Type: TokenArrayElement, Value: l.current})
 			}
@@ -173,7 +175,11 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			if l.current == "array" && string(char) == "(" {
 				l.tokens = append(l.tokens, Token{Type: TokenArrayType, Value: l.current})
 				l.current = ""
-				l.arrayElement = true
+				newIndex, err := l.tokenizeArrayElements(i + 1)
+				if err != nil {
+					return nil, err
+				}
+				i = newIndex
 
 			} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
 				l.tokens = append(l.tokens, Token{Type: TokenFunctionName, Value: l.current})
@@ -270,7 +276,7 @@ func (l *Lexer) checkPHPTag(i int) bool {
 	}
 	return rune(l.input[i+2]) == 'p' && rune(l.input[i+3]) == 'h' && rune(l.input[i+4]) == 'p'
 }
-func (l *Lexer) checkVariableMethodCall(i int) bool {
+func (l *Lexer) checkPointerReceiverCall(i int) bool {
 	if i+4 >= len(l.input) {
 		return false
 	}
@@ -280,4 +286,117 @@ func (l *Lexer) checkVariableMethodCall(i int) bool {
 func isSymbol(char rune) bool {
 	_, ok := symbols[string(char)]
 	return ok
+}
+
+func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
+	depth := 1 // Start at depth 1  everytime we encounter an opening parenthesis
+	i := startIndex
+	isKey := true // Track if we're processing a key or value
+
+	for i < len(l.input) {
+		char := rune(l.input[i])
+		nextChar := rune(0)
+		if i+1 < len(l.input) {
+			nextChar = rune(l.input[i+1])
+		}
+
+		switch {
+		case char == '(' && !l.inString:
+			if l.current == "array" && !isKey {
+				// Handle nested array
+				if l.current != "" {
+					l.addToken(TokenArrayType)
+				}
+				l.current = ""
+				depth++
+				i++
+				newIndex, err := l.tokenizeArrayElements(i)
+				if err != nil {
+					return i, err
+				}
+				i = newIndex
+				continue
+			} else {
+				l.current += string(char)
+			}
+
+		case char == ')' && !l.inString:
+			depth--
+			if depth == 0 {
+				// End of the current array
+				if l.current != "" {
+					l.tokens = append(l.tokens, Token{
+						Type:     TokenArrayElement,
+						Value:    strings.TrimSpace(l.current),
+						Position: l.position,
+					})
+					l.current = ""
+				}
+				return i, nil
+			}
+
+		case char == '=' && nextChar == '>' && !l.inString && isKey:
+			// Handle key => value operator
+			if l.current != "" {
+				l.tokens = append(l.tokens, Token{
+					Type:     TokenArrayKey,
+					Value:    strings.TrimSpace(l.current),
+					Position: l.position,
+				})
+				l.current = ""
+			}
+			l.tokens = append(l.tokens, Token{
+				Type:     TokenOperator,
+				Value:    "=>",
+				Position: l.position,
+			})
+			isKey = false
+			i++ // Skip the '>' character
+
+		case char == ',' && !l.inString && depth == 1:
+			// Only process commas at the current array depth
+			if l.current != "" {
+				l.tokens = append(l.tokens, Token{
+					Type:     TokenArrayElement,
+					Value:    strings.TrimSpace(l.current),
+					Position: l.position,
+				})
+				l.current = ""
+			}
+			isKey = true
+
+		case char == '"' || char == '\'':
+			if l.inString {
+				l.current += string(char)
+				if l.current != "" {
+					// Handle string values
+					l.tokens = append(l.tokens, Token{
+						Type:     TokenString,
+						Value:    l.current,
+						Position: l.position,
+					})
+					l.current = ""
+				}
+				l.inString = false
+			} else {
+				l.inString = true
+				l.current = string(char)
+			}
+
+		case l.inString:
+			l.current += string(char)
+
+		case unicode.IsSpace(char):
+			if l.current != "" && !l.inString {
+				l.current = strings.TrimSpace(l.current)
+			}
+
+		default:
+			l.current += string(char)
+		}
+
+		i++
+	}
+
+	return i, errors.New("unterminated array")
 }

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"Transpiler/src/Transpiler"
 	"fmt"
+	"raeyaan.internal/Transpiler/src/Transpiler"
 )
 
 /*
