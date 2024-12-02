@@ -167,7 +167,10 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 				l.tokens = append(l.tokens, Token{Type: TokenArrayElement, Value: l.current})
 			}
 		case unicode.IsSpace(char):
-			if l.current != "" && !l.inString && !l.inComment && !l.multiLineComment {
+			if l.current == "function" && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
+				l.addToken(TokenFunctionDeclaration)
+
+			} else if l.current != "" && !l.inString && !l.inComment && !l.multiLineComment {
 				l.addToken(l.determineType())
 			}
 
@@ -182,8 +185,9 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 				i = newIndex
 
 			} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
-				l.tokens = append(l.tokens, Token{Type: TokenFunctionName, Value: l.current})
-				l.current = ""
+				l.addToken(TokenFunctionName)
+				l.current = string(char)
+				l.addToken(TokenSymbol)
 			}
 
 			if l.current != "" {
