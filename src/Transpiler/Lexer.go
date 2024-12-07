@@ -3,6 +3,7 @@ package Transpiler
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -60,7 +61,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			i += 4
 		case char == '*' && nextChar == '/' && !l.inString:
 			l.multiLineComment = false
-			l.tokens = append(l.tokens, Token{Type: TokenMultilineComment, Value: l.current, Position: l.position})
+			l.addToken(TokenMultilineComment)
 			l.current = ""
 
 		case char == '/' && nextChar == '*' && !l.inString:
@@ -98,7 +99,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 
 			if l.current == "" && l.checkPointerReceiverCall(i) && l.tokens[len(l.tokens)-1].Type != TokenVisibility {
 				//l.inVarMethPRCall = true
-				l.tokens = append(l.tokens, Token{Type: TokenPointerReceiverCall, Value: ""})
+				l.addToken(TokenPointerReceiverCall)
 				i += 5
 				for i < len(l.input) && (rune(l.input[i]) == ' ' || rune(l.input[i]) == '-' || rune(l.input[i]) == '>') {
 					i++
@@ -164,7 +165,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 				l.arrayElement = false
 				continue
 			} else if char == ',' {
-				l.tokens = append(l.tokens, Token{Type: TokenArrayElement, Value: l.current})
+				l.addToken(TokenArrayElement)
 			}
 		case unicode.IsSpace(char):
 			if l.current == "function" && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
@@ -176,7 +177,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 
 		case isSymbol(char):
 			if l.current == "array" && string(char) == "(" {
-				l.tokens = append(l.tokens, Token{Type: TokenArrayType, Value: l.current})
+				l.addToken(TokenArrayType)
 				l.current = ""
 				newIndex, err := l.tokenizeArrayElements(i + 1)
 				if err != nil {
@@ -188,6 +189,11 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 				l.addToken(TokenFunctionName)
 				l.current = string(char)
 				l.addToken(TokenSymbol)
+				index, err := l.tokenizeFunctionParameters(i + 1)
+				if err != nil {
+					return nil, err
+				}
+				i = index
 			}
 
 			if l.current != "" {
@@ -403,4 +409,252 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 	}
 
 	return i, errors.New("unterminated array")
+}
+
+func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, error) {
+	paramInit := make([]string, 0)
+	i := startIndex
+	depth := 1 // We start at depth 1 since we're already inside the parameter parentheses
+
+	for i < len(l.input) {
+		char := rune(l.input[i])
+
+		switch {
+		case char == ')':
+			depth--
+			if depth == 0 {
+				// End of parameters
+				if l.current != "" {
+					l.addToken(TokenParameter)
+				}
+				// Add all initialization tokens at once after parameter parsing is complete
+				for _, initStr := range paramInit {
+					l.tokens = append(l.tokens, Token{
+						Type:     TokenParameterInit,
+						Value:    initStr,
+						Position: l.position,
+					})
+				}
+				return i, nil
+			}
+
+		case char == '(':
+			depth++
+			l.current += string(char)
+
+		case char == '$' && !l.inString:
+			if l.current != "" {
+				l.addToken(l.determineType())
+			}
+			l.current = ""
+			// Start collecting parameter name
+			i++
+			for i < len(l.input) {
+				paramChar := rune(l.input[i])
+				if unicode.IsLetter(paramChar) || unicode.IsDigit(paramChar) || paramChar == '_' {
+					l.current += string(paramChar)
+					i++
+				} else {
+					break
+				}
+			}
+
+			paramName := l.current
+			l.addToken(TokenParameter)
+
+			// Check for default value
+			for i < len(l.input) && unicode.IsSpace(rune(l.input[i])) {
+				i++
+			}
+
+			if i < len(l.input) && rune(l.input[i]) == '=' {
+				i++
+				// Handle default value
+				newIndex, value, err := l.tokenizeParameterValue(i)
+				if err != nil {
+					return i, err
+				}
+				paramInit = append(paramInit, fmt.Sprintf("%s := %s", paramName, value))
+				i = newIndex
+			}
+			continue
+
+		case char == ',' && !l.inString && depth == 1:
+			if l.current != "" {
+				l.addToken(TokenParameter)
+				l.current = ""
+			}
+
+		case l.inString:
+			l.current += string(char)
+			if char == '"' || char == '\'' {
+				l.inString = false
+			}
+
+		case char == '"' || char == '\'':
+			if l.current != "" {
+				l.addToken(l.determineType())
+			}
+			l.inString = true
+			l.current = string(char)
+
+		default:
+			l.current += string(char)
+		}
+		i++
+	}
+
+	return i, errors.New("unterminated parameter list")
+}
+
+func (l *Lexer) tokenizeParameterValue(startIndex int) (int, string, error) {
+	i := startIndex
+	depth := 0
+	valueStr := ""
+	inString := false
+
+	for i < len(l.input) {
+		char := rune(l.input[i])
+
+		switch {
+		case char == '(' && !inString:
+			depth++
+			if valueStr == "array" {
+				// Handle array default value
+				i++
+				newIndex, arrayValue, err := l.tokenizeDefaultArrayValue(i)
+				if err != nil {
+					return i, "", err
+				}
+				return newIndex, arrayValue, nil
+			}
+			valueStr += string(char)
+
+		case char == ')':
+			if depth > 0 {
+				depth--
+				valueStr += string(char)
+			} else {
+				// End of parameter value
+				return i - 1, strings.TrimSpace(valueStr), nil
+			}
+
+		case char == ',' && depth == 0:
+			// End of parameter value
+			return i - 1, strings.TrimSpace(valueStr), nil
+
+		case char == '"' || char == '\'':
+			if inString {
+				valueStr += string(char)
+				inString = false
+			} else {
+				inString = true
+				valueStr += string(char)
+			}
+
+		case inString:
+			valueStr += string(char)
+
+		default:
+			valueStr += string(char)
+		}
+		i++
+	}
+
+	return i, "", errors.New("unterminated parameter value")
+}
+
+func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
+	depth := 1
+	i := startIndex
+	var arrayValue strings.Builder
+	var associativeArrayValue strings.Builder
+	arrayValue.WriteString("[]any{")
+	associativeArrayValue.WriteString("map[string]interface{}{")
+	inString := false
+	isAssociative := false
+
+	for i < len(l.input) {
+		char := rune(l.input[i])
+		nextChar := rune(0)
+		if i+1 < len(l.input) {
+			nextChar = rune(l.input[i+1])
+		}
+
+		switch {
+		case char == '(' && !inString:
+			if i >= 5 && l.input[i-5:i] == "array" {
+				nestedStart := i + 1
+				newIndex, nestedValue, err := l.tokenizeDefaultArrayValue(nestedStart)
+				if err != nil {
+					return i, "", err
+				}
+				if isAssociative {
+					associativeArrayValue.WriteString(nestedValue)
+				} else {
+					arrayValue.WriteString(nestedValue)
+				}
+				i = newIndex
+				continue
+			} else {
+				// Need to handle regular parenthesis
+				if isAssociative {
+					associativeArrayValue.WriteString(string(char))
+				} else {
+					arrayValue.WriteString(string(char))
+				}
+			}
+
+		case char == '=' && nextChar == '>' && !inString:
+			isAssociative = true
+			associativeArrayValue.WriteString(":")
+			i++
+			continue
+
+		case char == ',' && !inString:
+			if isAssociative {
+				associativeArrayValue.WriteString(",")
+			} else {
+				arrayValue.WriteString(",")
+			}
+
+		case char == ')' && !inString:
+			depth--
+			if depth == 0 {
+				if isAssociative {
+					associativeArrayValue.WriteString("}")
+					return i, associativeArrayValue.String(), nil
+				}
+				arrayValue.WriteString("}")
+				return i + 1, arrayValue.String(), nil
+			}
+
+		case char == '"' || char == '\'':
+			if inString {
+				if isAssociative {
+					associativeArrayValue.WriteString(string('"'))
+				} else {
+					arrayValue.WriteString(string('"'))
+				}
+				inString = false
+			} else {
+				inString = true
+				if isAssociative {
+					associativeArrayValue.WriteString(string('"'))
+				} else {
+					arrayValue.WriteString(string('"'))
+				}
+			}
+
+		default:
+			if isAssociative {
+				associativeArrayValue.WriteString(string(char))
+			} else {
+				arrayValue.WriteString(string(char))
+			}
+		}
+		i++
+	}
+
+	return i, "", errors.New("unterminated array")
 }
