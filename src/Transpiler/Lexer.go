@@ -470,7 +470,7 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, error) {
 			if i < len(l.input) && rune(l.input[i]) == '=' {
 				i++
 				// Handle default value
-				newIndex, value, err := l.tokenizeParameterValue(i)
+				newIndex, value, err := l.tokenizeParameterValue(i, paramInit)
 				if err != nil {
 					return i, err
 				}
@@ -499,6 +499,10 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, error) {
 			l.current = string(char)
 
 		default:
+			if unicode.IsSpace(char) {
+				i++
+				continue
+			}
 			l.current += string(char)
 		}
 		i++
@@ -507,7 +511,7 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, error) {
 	return i, errors.New("unterminated parameter list")
 }
 
-func (l *Lexer) tokenizeParameterValue(startIndex int) (int, string, error) {
+func (l *Lexer) tokenizeParameterValue(startIndex int, paramInit []string) (int, string, error) {
 	i := startIndex
 	depth := 0
 	valueStr := ""
@@ -526,9 +530,11 @@ func (l *Lexer) tokenizeParameterValue(startIndex int) (int, string, error) {
 				if err != nil {
 					return i, "", err
 				}
+				depth--
 				return newIndex, arrayValue, nil
+			} else {
+				valueStr += string(char)
 			}
-			valueStr += string(char)
 
 		case char == ')':
 			if depth > 0 {
@@ -569,10 +575,12 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 	i := startIndex
 	var arrayValue strings.Builder
 	var associativeArrayValue strings.Builder
+	var tempValue strings.Builder
 	arrayValue.WriteString("[]any{")
 	associativeArrayValue.WriteString("map[string]interface{}{")
 	inString := false
 	isAssociative := false
+	arrayTypeDetection := true
 
 	for i < len(l.input) {
 		char := rune(l.input[i])
@@ -584,14 +592,25 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 		switch {
 		case char == '(' && !inString:
 			if i >= 5 && l.input[i-5:i] == "array" {
+				var s string
+				if isAssociative {
+					s = associativeArrayValue.String()
+					associativeArrayValue.Reset()
+				} else {
+					s = arrayValue.String()
+					arrayValue.Reset()
+				}
+				s = strings.TrimSuffix(s, "array")
 				nestedStart := i + 1
 				newIndex, nestedValue, err := l.tokenizeDefaultArrayValue(nestedStart)
 				if err != nil {
 					return i, "", err
 				}
 				if isAssociative {
+					associativeArrayValue.WriteString(s)
 					associativeArrayValue.WriteString(nestedValue)
 				} else {
+					arrayValue.WriteString(s)
 					arrayValue.WriteString(nestedValue)
 				}
 				i = newIndex
@@ -606,16 +625,25 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 			}
 
 		case char == '=' && nextChar == '>' && !inString:
-			isAssociative = true
+			if !isAssociative {
+				isAssociative = true
+				arrayTypeDetection = false
+				associativeArrayValue.WriteString(tempValue.String())
+				tempValue.Reset()
+			}
 			associativeArrayValue.WriteString(":")
 			i++
-			continue
 
 		case char == ',' && !inString:
 			if isAssociative {
 				associativeArrayValue.WriteString(",")
 			} else {
-				arrayValue.WriteString(",")
+				if arrayTypeDetection {
+					arrayTypeDetection = false
+					arrayValue.WriteString(string(char))
+				} else {
+					arrayValue.WriteString(string(char))
+				}
 			}
 
 		case char == ')' && !inString:
@@ -623,7 +651,7 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 			if depth == 0 {
 				if isAssociative {
 					associativeArrayValue.WriteString("}")
-					return i, associativeArrayValue.String(), nil
+					return i + 1, associativeArrayValue.String(), nil
 				}
 				arrayValue.WriteString("}")
 				return i + 1, arrayValue.String(), nil
@@ -634,7 +662,12 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 				if isAssociative {
 					associativeArrayValue.WriteString(string('"'))
 				} else {
-					arrayValue.WriteString(string('"'))
+					if arrayTypeDetection {
+						tempValue.WriteString(string('"'))
+						arrayValue.WriteString(string('"'))
+					} else {
+						arrayValue.WriteString(string('"'))
+					}
 				}
 				inString = false
 			} else {
@@ -642,7 +675,12 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 				if isAssociative {
 					associativeArrayValue.WriteString(string('"'))
 				} else {
-					arrayValue.WriteString(string('"'))
+					if arrayTypeDetection {
+						tempValue.WriteString(string('"'))
+						arrayValue.WriteString(string('"'))
+					} else {
+						arrayValue.WriteString(string('"'))
+					}
 				}
 			}
 
@@ -650,7 +688,12 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 			if isAssociative {
 				associativeArrayValue.WriteString(string(char))
 			} else {
-				arrayValue.WriteString(string(char))
+				if arrayTypeDetection {
+					tempValue.WriteString(string(char))
+					arrayValue.WriteString(string(char))
+				} else {
+					arrayValue.WriteString(string(char))
+				}
 			}
 		}
 		i++

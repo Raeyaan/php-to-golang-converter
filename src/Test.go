@@ -484,7 +484,8 @@ func main() {
             echo "Inside while";
         }
         $Var = "string";
-        //  This is a comment`
+        //  This is a comment
+        protected function _datastring( $params=array('enabled'=>false, 'depth_w'=>0, 'depth_h'=>0, 'color'=>false, 'opacity'=>1, 'blend_mode'=>'Normal', 'opt'=>array('Subtype'=>'Text')), $colb=array(0,0,0,0,'None'), $permissions=array('print', 'modify', 'copy', 'annot-forms', 'fill-forms', 'extract', 'assemble',0))`
 	/*lexer := Transpiler.NewLexer(input)
 	tokens := lexer.Tokenize()
 
@@ -514,18 +515,19 @@ func main() {
 		fmt.Println(token)
 	}
 
-	parser := Transpiler.NewParser(tokens)
-	ast, err := parser.Parse()
-	if err != nil {
-		fmt.Println(err)
-	}
-	astt(ast)
+	/*parser := Transpiler.NewParser(tokens)
+		ast, err := parser.Parse()
+		if err != nil {
+			fmt.Println(err)
+		}
+		astt(ast)
 
-	generator := Transpiler.NewGenerator()
-	goCode := generator.GenerateGoCode(ast)
-	if err != nil {
-		// handle error
-	}
-	fmt.Println("\nGenerated Go code:")
-	fmt.Println(goCode)
+		generator := Transpiler.NewGenerator()
+		goCode := generator.GenerateGoCode(ast)
+		if err != nil {
+			// handle error
+		}
+		fmt.Println("\nGenerated Go code:")
+		fmt.Println(goCode)
+	}*/
 }
