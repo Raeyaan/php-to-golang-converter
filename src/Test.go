@@ -2347,6 +2347,60 @@ func main() {
 		$this->custom_xmp = '';
 		$this->custom_xmp_rdf = '';
 	}
+    
+    /**
+	 * Default destructor.
+	 * @public
+	 * @since 1.53.0.TC016
+	 */
+	public function __destruct() {
+		// cleanup
+		$this->_destroy(true);
+	}
+    
+    /**
+	 * Set the units of measure for the document.
+	 * @param string $unit User measure unit. Possible values are:<ul><li>pt: point</li><li>mm: millimeter (default)</li><li>cm: centimeter</li><li>in: inch</li></ul><br />A point equals 1/72 of inch, that is to say about 0.35 mm (an inch being 2.54 cm). This is a very common unit in typography; font sizes are expressed in that unit.
+	 * @public
+	 * @since 3.0.015 (2008-06-06)
+	 */
+	public function setPageUnit($unit) {
+		$unit = strtolower($unit);
+		//Set scale factor
+		switch ($unit) {
+			// points
+			case 'px':
+			case 'pt': {
+				$this->k = 1;
+				break;
+			}
+			// millimeters
+			case 'mm': {
+				$this->k = $this->dpi / 25.4;
+				break;
+			}
+			// centimeters
+			case 'cm': {
+				$this->k = $this->dpi / 2.54;
+				break;
+			}
+			// inches
+			case 'in': {
+				$this->k = $this->dpi;
+				break;
+			}
+			// unsupported unit
+			default : {
+				$this->Error('Incorrect unit: '.$unit);
+				break;
+			}
+		}
+		$this->pdfunit = $unit;
+		if (isset($this->CurOrientation)) {
+			$this->setPageOrientation($this->CurOrientation);
+		}
+	}
+
 }`
 	/*lexer := Transpiler.NewLexer(input)
 	tokens := lexer.Tokenize()
@@ -2388,8 +2442,7 @@ func main() {
 		fmt.Println("AST is nil")
 		return
 	}
-
-	printAST(ast, 0)
+	printAST(ast, 0, make(map[*Transpiler.Node]bool))
 
 	/*generator := Transpiler.NewGenerator()
 	goCode := generator.GenerateGoCode(ast)
@@ -2400,10 +2453,19 @@ func main() {
 	fmt.Println(goCode)*/
 }
 
-func printAST(node *Transpiler.Node, level int) {
+func printAST(node *Transpiler.Node, level int, visited map[*Transpiler.Node]bool) {
 	if node == nil {
 		return
 	}
+
+	// Check if we've already visited this node
+	if visited[node] {
+		fmt.Printf("%s[Cyclic reference detected]\n", strings.Repeat("  ", level))
+		return
+	}
+
+	// Mark node as visited
+	visited[node] = true
 
 	// Print indentation
 	indent := strings.Repeat("  ", level)
@@ -2422,7 +2484,7 @@ func printAST(node *Transpiler.Node, level int) {
 		fmt.Printf("%sChildren:\n", indent)
 		for i, child := range node.Children {
 			fmt.Printf("%s[%d]:\n", indent, i)
-			printAST(child, level+1)
+			printAST(child, level+1, visited)
 		}
 	}
 }

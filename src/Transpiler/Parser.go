@@ -41,6 +41,7 @@ func (p *Parser) Parse() (*Node, error) {
 			p.root.Children = append(p.root.Children, node)
 		}
 	}
+	fmt.Println("Parsing completed")
 
 	return p.root, nil
 }
