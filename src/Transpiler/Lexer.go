@@ -22,17 +22,23 @@ type Lexer struct {
 	invalidCombination    bool
 	arrayElement          bool
 	multiLineComment      bool
+	inArrayAccess         bool
+	compoundSymbols       map[string]bool
+	typeCasts             map[string]bool
 }
 
 func NewLexer(input string) *Lexer {
-	return &Lexer{
+	l := &Lexer{
 		input:    input,
 		position: Position{Line: 1, Column: 1},
 	}
+	l.initCompoundSymbols()
+	l.initTypeCasts()
+	return l
 }
 
-func (l *Lexer) Tokenize() ([]Token, error) {
-	for i := 0; i < len(l.input); i++ {
+func (l *Lexer) Tokenize(i int) ([]Token, error) {
+	for i = 0; i < len(l.input); i++ {
 		char := rune(l.input[i])
 		nextChar := rune(0)
 		if i+1 < len(l.input) {
@@ -144,6 +150,19 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 				l.inString = false
 				l.addToken(TokenString)
 			}
+		case char == '[' && !l.inString && !l.inComment:
+			if l.current != "" {
+				l.addToken(l.determineType())
+				l.current = ""
+			}
+			l.inArrayAccess = true
+			newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
+			if err != nil {
+				return nil, err
+			}
+			l.tokens = append(l.tokens, arrayToken)
+			i = newIndex - 1
+			l.inArrayAccess = false
 
 		case char == '"' || char == '\'' && !l.arrayElement:
 			if l.current != "" {
@@ -182,29 +201,26 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 				if i < len(l.input) && rune(l.input[i]) == '(' {
 					l.addToken(TokenFunctionCall)
 					i--
-				} else if rune(l.input[i]) == '[' {
-					l.addToken(TokenVariableCall)
-					l.current = string(l.input[i])
-					l.addToken(TokenSymbol)
-					i++
-					for i < len(l.input) && rune(l.input[i]) != ']' {
-						if rune(l.input[i]) == '$' {
-							i++
-							continue
-						}
-						l.current += string(l.input[i])
-						i++
-					}
-					if i < len(l.input) && rune(l.input[i]) == ']' {
-						l.addToken(TokenArrayAccess)
-						l.current = string(l.input[i])
-						l.addToken(TokenSymbol)
-					}
 				} else {
 					l.addToken(TokenVariableCall)
 					i--
 				}
 
+			} else if i < len(l.input) && rune(l.input[i]) == '=' && rune(l.input[i+1]) == '>' {
+				l.addToken(TokenArrayKey)
+				l.current = l.input[i : i+2]
+				l.addToken(TokenSymbol)
+				i += 2
+				i = l.skipSpaces(i)
+				if rune(l.input[i]) == '$' {
+					i++
+					for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
+						l.current += string(l.input[i])
+						i++
+					}
+				}
+				l.addToken(TokenArrayValue)
+				i--
 			} else if i < len(l.input) && rune(l.input[i]) == '(' {
 				l.addToken(TokenFunctionCall)
 				i--
@@ -239,6 +255,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			} else if l.current != "" && !l.inString && !l.inComment && !l.multiLineComment {
 				l.addToken(l.determineType())
 			}
+
 		case char == '#':
 			if l.current == "" {
 				if err := l.tokenizeAttribute(); err != nil {
@@ -262,12 +279,20 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 					l.addToken(l.determineType())
 				}
 				l.tokens = append(l.tokens, Token{
-					Type:     TokenColon,
+					Type:     TokenSymbol,
 					Value:    ":",
 					Position: l.position,
 				})
 			}
 		case isSymbol(char):
+			if newIndex, found := l.tryParseCompoundSymbol(i); found {
+				i = newIndex
+				continue
+			}
+			if newIndex, found := l.tryParseTypeCast(i); found {
+				i = newIndex
+				continue
+			}
 			if l.current == "array" && string(char) == "(" {
 				l.addToken(TokenArrayType)
 				l.current = string(char)
@@ -391,6 +416,11 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 	// Add EOF token
 	l.tokens = append(l.tokens, Token{Type: TokenEOF, Value: "", Position: l.position})
 	return l.tokens, nil
+}
+
+func (l *Lexer) processToken(i int) (int, error) {
+
+	return i, nil
 }
 
 func (l *Lexer) determineType() TokenType {
@@ -529,7 +559,6 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 	depth := 1 // Start at depth 1  everytime we encounter an opening parenthesis
 	i := startIndex
 	isKey := true // Track if we're processing a key or value
-
 	for i < len(l.input) {
 		char := rune(l.input[i])
 		nextChar := rune(0)
@@ -547,7 +576,6 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 				l.current = ""
 				l.current = string(char)
 				l.addToken(TokenSymbol)
-				depth++
 				i++
 				newIndex, err := l.tokenizeArrayElements(i)
 				if err != nil {
@@ -555,10 +583,19 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 				}
 				l.current = ")"
 				l.addToken(TokenSymbol)
-				depth--
 				i = newIndex
 			} else {
-				l.current += string(char)
+				for i < len(l.input) {
+					if rune(l.input[i]) == ',' || rune(l.input[i]) == ')' {
+						// End of expression
+						break
+					}
+					newIndex, err := l.processToken(i)
+					if err != nil {
+						return i, err
+					}
+					i = newIndex + 1
+				}
 			}
 
 		case char == ')' && !l.inString:
@@ -1602,6 +1639,54 @@ func (l *Lexer) tokenizePropertyValue(startIndex int) (int, string, error) {
 	return i, "", errors.New("unterminated property value")
 }
 
+func (l *Lexer) tokenizeArrayAccess(startIndex int) (int, Token, error) {
+	i := startIndex
+	var value strings.Builder
+	depth := 0 // Track nested brackets
+
+	// Add the first [
+	//value.WriteString("[")
+
+	for i < len(l.input) {
+		char := rune(l.input[i])
+
+		switch char {
+		case '[':
+			depth++
+			value.WriteRune(char)
+		case ']':
+			depth--
+			value.WriteRune(char)
+			if depth == 0 {
+				return i + 1, Token{
+					Type:     TokenArrayAccess,
+					Value:    value.String(),
+					Position: l.position,
+				}, nil
+			}
+		case '\'', '"': // Handle string keys
+			quotChar := char
+			value.WriteRune(char)
+			i++
+			for i < len(l.input) && rune(l.input[i]) != quotChar {
+				value.WriteRune(rune(l.input[i]))
+				i++
+			}
+			if i < len(l.input) {
+				value.WriteRune(quotChar)
+			}
+		case '$':
+			i++
+			continue
+
+		default:
+			value.WriteRune(char)
+		}
+		i++
+	}
+
+	return i, Token{}, fmt.Errorf("unterminated array access at position %d", startIndex)
+}
 func (l *Lexer) skipSpaces(i int) int {
 	for l.input[i] == ' ' || l.input[i] == '\t' || l.input[i] == '\n' || l.input[i] == '\r' {
 		i++
@@ -1613,27 +1698,98 @@ func isValidIdentifier(name string) bool {
 	re := regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	return re.MatchString(name)
 }
-func (l *Lexer) isCompoundOperator(current rune, next rune) (bool, string) {
-	compound := string(current) + string(next)
-	// Map of compound operators
-	compoundOps := map[string]bool{
-		"==": true,
-		"!=": true,
-		"<=": true,
-		">=": true,
-		"+=": true,
-		"-=": true,
-		"*=": true,
-		"/=": true,
-		"&&": true,
-		"||": true,
-		"=>": true,
-		"->": true,
-		"::": true,
+func (l *Lexer) initCompoundSymbols() {
+	l.compoundSymbols = map[string]bool{
+		"===": true,
+		"!==": true,
+		"<=":  true,
+		">=":  true,
+		"=>":  true,
+		"->":  true,
+		"::":  true,
+		"++":  true,
+		"--":  true,
+		"&&":  true,
+		"||":  true,
+		".=":  true,
+		"+=":  true,
+		"-=":  true,
+		"*=":  true,
+		"/=":  true,
+		"%=":  true,
+		"&=":  true,
+		"|=":  true,
+		"^=":  true,
+		"<<=": true,
+		">>=": true,
+	}
+}
+
+func (l *Lexer) initTypeCasts() {
+	l.typeCasts = map[string]bool{
+		"(int)":     true,
+		"(float)":   true,
+		"(string)":  true,
+		"(array)":   true,
+		"(object)":  true,
+		"(bool)":    true,
+		"(double)":  true, // PHP alias for float
+		"(real)":    true, // PHP alias for float
+		"(integer)": true, // PHP alias for int
+		"(boolean)": true, // PHP alias for bool
+	}
+}
+func (l *Lexer) tryParseCompoundSymbol(i int) (int, bool) {
+	// Try 3-character symbols first
+	if i+2 < len(l.input) {
+		threeChar := string(l.input[i]) + string(l.input[i+1]) + string(l.input[i+2])
+		if l.compoundSymbols[threeChar] {
+			l.current = threeChar
+			l.addToken(TokenSymbol)
+			return i + 2, true
+		}
 	}
 
-	if _, exists := compoundOps[compound]; exists {
-		return true, compound
+	// Try 2-character symbols
+	if i+1 < len(l.input) {
+		twoChar := string(l.input[i]) + string(l.input[i+1])
+		if l.compoundSymbols[twoChar] {
+			l.current = twoChar
+			l.addToken(TokenSymbol)
+			return i + 1, true
+		}
 	}
-	return false, ""
+
+	return i, false
+}
+
+func (l *Lexer) tryParseTypeCast(i int) (int, bool) {
+	// Look ahead to try to form a type cast token
+	if i+1 >= len(l.input) || l.input[i] != '(' {
+		return i, false
+	}
+
+	// Find the closing parenthesis
+	j := i + 1
+	var cast strings.Builder
+	cast.WriteRune('(')
+
+	// Collect characters until we find closing parenthesis
+	for j < len(l.input) && j-i < 10 { // Limit length to avoid running too far
+		char := rune(l.input[j])
+		cast.WriteRune(char)
+
+		if char == ')' {
+			// Check if the collected string is a valid type cast
+			if l.typeCasts[cast.String()] {
+				l.current = cast.String()
+				l.addToken(TokenTypeCast)
+				return j, true
+			}
+			break
+		}
+		j++
+	}
+
+	return i, false
 }
