@@ -84,6 +84,7 @@ const (
 	NodeMethodCall
 	NodeStaticMethodCall
 	NodeStaticPropertyAccess
+	NodeStaticArrayAccess
 	NodeNew
 	NodeInstanceof
 	NodeBinary
@@ -109,7 +110,8 @@ const (
 	NodeArrayKey
 	NodeArrayElement
 	NodeParameterInit
-	NodePointerReceiver
+	NodePointerReceiverReference
+	NodePointerReceiverValue
 	NodePropertyAccess
 	NodeStaticClass
 	NodeScopeResolution
@@ -161,7 +163,7 @@ const (
 	TokenFunctionCall        // For function calls
 	TokenParameter           // For function parameters
 	TokenParameterInit       // For parameter initialization
-	TokenPointerReceiverCall // For -> method calls
+	TokenInstanceCall        // For -> method calls
 	TokenIdentifier
 
 	// Variable-related tokens
@@ -281,13 +283,14 @@ var Keywords = map[string]TokenType{
 	"namespace": TokenNamespace,
 	"use":       TokenUse,
 	"as":        TokenKeyword,
-	"try":       TokenTry,
-	"catch":     TokenCatch,
-	"finally":   TokenFinally,
-	"throw":     TokenThrow,
+	"try":       TokenKeyword,
+	"catch":     TokenKeyword,
+	"finally":   TokenKeyword,
+	"throw":     TokenKeyword,
 	"null":      TokenNull,
 	"true":      TokenTrue,
 	"false":     TokenFalse,
+	"new":       TokenNew,
 }
 
 // IsSymbol checks if a value is a symbol
@@ -304,38 +307,39 @@ func IsKeyword(value string) (TokenType, bool) {
 
 // Symbols map for PHP symbols
 var symbols = map[string]TokenType{
-	"(":   TokenSymbol,
-	")":   TokenSymbol,
-	"{":   TokenSymbol,
-	"}":   TokenSymbol,
-	"[":   TokenSymbol,
-	"]":   TokenSymbol,
-	";":   TokenSymbol,
-	"=":   TokenSymbol,
-	"=>":  TokenOperator,
-	"<=":  TokenOperator,
-	">=":  TokenOperator,
-	"!=":  TokenOperator,
-	">":   TokenOperator,
-	"<":   TokenOperator,
-	"+":   TokenOperator,
-	"-":   TokenOperator,
-	"*":   TokenOperator,
-	"/":   TokenOperator,
-	"%":   TokenOperator,
-	"&&":  TokenOperator,
-	"&":   TokenOperator,
-	"|":   TokenOperator,
-	"AND": TokenOperator,
-	"OR":  TokenOperator,
-	"||":  TokenOperator,
-	"!":   TokenOperator,
-	".":   TokenOperator,
-	",":   TokenSymbol,
-	":":   TokenSymbol,
-	"::":  TokenOperator,
-	"->":  TokenOperator,
-	"?":   TokenOperator,
+	"(":          TokenSymbol,
+	")":          TokenSymbol,
+	"{":          TokenSymbol,
+	"}":          TokenSymbol,
+	"[":          TokenSymbol,
+	"]":          TokenSymbol,
+	";":          TokenSymbol,
+	"=":          TokenSymbol,
+	"=>":         TokenOperator,
+	"<=":         TokenOperator,
+	">=":         TokenOperator,
+	"!=":         TokenOperator,
+	">":          TokenOperator,
+	"<":          TokenOperator,
+	"+":          TokenOperator,
+	"-":          TokenOperator,
+	"*":          TokenOperator,
+	"/":          TokenOperator,
+	"%":          TokenOperator,
+	"&&":         TokenOperator,
+	"&":          TokenOperator,
+	"|":          TokenOperator,
+	"AND":        TokenOperator,
+	"OR":         TokenOperator,
+	"||":         TokenOperator,
+	"!":          TokenOperator,
+	".":          TokenOperator,
+	",":          TokenSymbol,
+	":":          TokenSymbol,
+	"::":         TokenOperator,
+	"->":         TokenOperator,
+	"?":          TokenOperator,
+	"instanceof": TokenOperator,
 }
 
 func (n *Node) ensureMeta() {

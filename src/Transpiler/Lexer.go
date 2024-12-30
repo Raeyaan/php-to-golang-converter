@@ -25,6 +25,7 @@ type Lexer struct {
 	inArrayAccess         bool
 	compoundSymbols       map[string]bool
 	typeCasts             map[string]bool
+	stringChar            rune
 }
 
 func NewLexer(input string) *Lexer {
@@ -39,369 +40,11 @@ func NewLexer(input string) *Lexer {
 
 func (l *Lexer) Tokenize(i int) ([]Token, error) {
 	for i = 0; i < len(l.input); i++ {
-		char := rune(l.input[i])
-		nextChar := rune(0)
-		if i+1 < len(l.input) {
-			nextChar = rune(l.input[i+1])
+		index, err := l.processToken(i)
+		if err != nil {
+			return nil, err
 		}
-
-		switch {
-		case char == '\n':
-			if l.inComment {
-				l.addToken(TokenComment)
-				l.inComment = false
-				l.current = ""
-			} else if l.inString || l.multiLineComment {
-				continue
-			} else if l.current != "" && !l.inString {
-				l.addToken(l.determineType())
-			}
-			l.position.Line++
-			l.position.Column = 1
-			continue
-
-		case char == '<' && nextChar == '?' && l.checkPHPTag(i) && (!l.multiLineComment && !l.inComment && !l.inString):
-			if l.current != "" {
-				l.addToken(l.determineType())
-			}
-			l.current = "<?php"
-			l.addToken(TokenPHP)
-			i += 4
-		case char == '*' && nextChar == '/' && !l.inString:
-			l.multiLineComment = false
-			l.addToken(TokenMultilineComment)
-			l.current = ""
-
-		case char == '/' && nextChar == '*' && !l.inString:
-			if l.current != "" {
-				l.addToken(l.determineType())
-			}
-
-			// Reset current and mark comment start
-			l.current = ""
-			commentStart := i
-			i += 2 // Skip /*
-
-			// Check if PHPDoc
-			isPHPDoc := false
-			if i < len(l.input) && rune(l.input[i]) == '*' {
-				isPHPDoc = true
-				i++ // Skip the third *
-			}
-
-			// Find end of comment while preserving structure
-			foundEnd := false
-			for i < len(l.input) {
-				// Check for comment end
-				if i+1 < len(l.input) &&
-					rune(l.input[i]) == '*' &&
-					rune(l.input[i+1]) == '/' {
-					// Include closing */
-					l.current = l.input[commentStart : i+2]
-					i++ // Position at last '/'
-					foundEnd = true
-					break
-				}
-
-				// Track line numbers
-				if rune(l.input[i]) == '\n' {
-					l.position.Line++
-					l.position.Column = 1
-				} else {
-					l.position.Column++
-				}
-				i++
-			}
-
-			// Error if comment not closed
-			if !foundEnd {
-				return nil, fmt.Errorf("unclosed comment at line %d", l.position.Line)
-			}
-
-			// Add appropriate token
-			if isPHPDoc {
-				l.addToken(TokenMultilineComment)
-			} else {
-				l.addToken(TokenComment)
-			}
-			continue
-
-		case (char == '/' && nextChar == '/') && !l.inString && !l.multiLineComment:
-			if l.current != "" {
-				l.addToken(l.determineType())
-			}
-			l.inComment = true
-			l.current = ""
-			i++
-			// Skip next forward slash
-			if unicode.IsSpace(rune(l.input[i+1])) {
-				i = l.skipSpaces(i)
-			}
-
-		case l.multiLineComment:
-			l.current += string(char)
-
-		case l.inComment:
-			l.current += string(char)
-
-		case l.inString:
-			l.current += string(char)
-			if char == '"' || char == '\'' {
-				l.inString = false
-				l.addToken(TokenString)
-			}
-		case char == '[' && !l.inString && !l.inComment:
-			if l.current != "" {
-				l.addToken(l.determineType())
-				l.current = ""
-			}
-			l.inArrayAccess = true
-			newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
-			if err != nil {
-				return nil, err
-			}
-			l.tokens = append(l.tokens, arrayToken)
-			i = newIndex - 1
-			l.inArrayAccess = false
-
-		case char == '"' || char == '\'' && !l.arrayElement:
-			if l.current != "" {
-				l.addToken(l.determineType())
-			}
-			l.inString = true
-			l.current = string(char)
-			//r
-		case char == '$' && !l.inString && !l.inComment && !l.multiLineComment:
-			i++
-			if i < len(l.input) && unicode.IsDigit(rune(l.input[i])) {
-				for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
-					l.current += string(l.input[i])
-					i++
-				}
-				return nil, errors.New("lexer error: Invalid variable name " + l.current)
-			}
-
-			for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
-				l.current += string(l.input[i])
-				i++
-			}
-			i = l.skipSpaces(i)
-			if i < len(l.input) && rune(l.input[i]) == '-' && rune(l.input[i+1]) == '>' {
-				i += 2
-				i = l.skipSpaces(i)
-				if l.current == "this" {
-					l.addToken(TokenPointerReceiverCall)
-				} else {
-					l.addToken(TokenObjectCall)
-				}
-				for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
-					l.current += string(l.input[i])
-					i++
-				}
-				if i < len(l.input) && rune(l.input[i]) == '(' {
-					l.addToken(TokenFunctionCall)
-					i--
-				} else {
-					l.addToken(TokenVariableCall)
-					i--
-				}
-
-			} else if i < len(l.input) && rune(l.input[i]) == '=' && rune(l.input[i+1]) == '>' {
-				l.addToken(TokenArrayKey)
-				l.current = l.input[i : i+2]
-				l.addToken(TokenSymbol)
-				i += 2
-				i = l.skipSpaces(i)
-				if rune(l.input[i]) == '$' {
-					i++
-					for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
-						l.current += string(l.input[i])
-						i++
-					}
-				}
-				l.addToken(TokenArrayValue)
-				i--
-			} else if i < len(l.input) && rune(l.input[i]) == '(' {
-				l.addToken(TokenFunctionCall)
-				i--
-			} else if rune(l.input[i]) == ';' {
-				l.addToken(TokenVariableDeclaration)
-				i--
-			} else if i < len(l.input) && rune(l.input[i]) == '=' {
-				if l.tokens[len(l.tokens)-1].Type == TokenVisibility || l.tokens[len(l.tokens)-2].Type == TokenVisibility {
-					l.addToken(TokenVariableDeclaration)
-					i--
-				} else {
-					l.addToken(TokenVariableCall)
-					i--
-
-				}
-			} else {
-				l.addToken(TokenVariable)
-				i--
-			}
-
-		case l.arrayElement:
-			if char == ';' {
-				l.arrayElement = false
-				continue
-			} else if char == ',' {
-				l.addToken(TokenArrayElement)
-			}
-		case unicode.IsSpace(char):
-			if l.current == "function" && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
-				l.addToken(TokenFunctionDeclaration)
-
-			} else if l.current != "" && !l.inString && !l.inComment && !l.multiLineComment {
-				l.addToken(l.determineType())
-			}
-
-		case char == '#':
-			if l.current == "" {
-				if err := l.tokenizeAttribute(); err != nil {
-					return nil, err
-				}
-			}
-
-		case char == ':':
-			if i+1 < len(l.input) && rune(l.input[i+1]) == ':' {
-				if l.current != "" {
-					l.addToken(TokenStaticClassAccess)
-				}
-				l.tokens = append(l.tokens, Token{
-					Type:     TokenScopeResolution,
-					Value:    "::",
-					Position: l.position,
-				})
-				i++ // skip the next colon
-			} else {
-				if l.current != "" {
-					l.addToken(l.determineType())
-				}
-				l.tokens = append(l.tokens, Token{
-					Type:     TokenSymbol,
-					Value:    ":",
-					Position: l.position,
-				})
-			}
-		case isSymbol(char):
-			if newIndex, found := l.tryParseCompoundSymbol(i); found {
-				i = newIndex
-				continue
-			}
-			if newIndex, found := l.tryParseTypeCast(i); found {
-				i = newIndex
-				continue
-			}
-			if l.current == "array" && string(char) == "(" {
-				l.addToken(TokenArrayType)
-				l.current = string(char)
-				l.addToken(TokenSymbol)
-				l.current = ""
-				newIndex, err := l.tokenizeArrayElements(i + 1)
-				if err != nil {
-					return nil, err
-				}
-				i = newIndex
-				i--
-
-			} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
-				l.addToken(TokenFunctionName)
-				l.current = string(char)
-				l.addToken(TokenSymbol)
-				index, paramTokens, paramInit, err := l.tokenizeFunctionParameters(i + 1)
-				if err != nil {
-					return nil, err
-				}
-				i = index
-				l.tokens = append(l.tokens, paramTokens...)
-				if l.input[i] == ')' {
-					l.current = ""
-					l.current = ")"
-					l.addToken(TokenSymbol)
-					i++
-				} else {
-					fmt.Println(errors.New("lexer error: Expected ) got" + string(l.input[i])))
-				}
-				i = l.skipSpaces(i)
-				if l.input[i] == '{' {
-					l.current = ""
-					l.current = "{"
-					l.addToken(TokenSymbol)
-					i++
-				} else {
-					fmt.Println(errors.New("lexer error: Expected { got" + string(l.input[index])))
-				}
-
-				l.tokens = append(l.tokens, paramInit...)
-				i = l.skipSpaces(i)
-				i--
-				continue
-			} else if l.current != "" && string(char) == "(" && isValidIdentifier(l.current) {
-				l.addToken(TokenFunctionCall)
-				l.current = string(char)
-				l.addToken(TokenSymbol)
-				continue
-			} else if l.current != "" {
-				l.addToken(l.determineType())
-				l.current = string(char)
-				l.addToken(TokenSymbol)
-			} else {
-				l.tokens = append(l.tokens, Token{
-					Type:     TokenSymbol,
-					Value:    string(char),
-					Position: l.position,
-				})
-			}
-
-		case unicode.IsLetter(char) || char == '_':
-			if l.current != "" && isSymbol(rune(l.current[0])) {
-				l.addToken(l.determineType())
-			}
-			l.current += string(char)
-
-		case unicode.IsDigit(char):
-			/*if l.current != "" && !l.invalidCombination {
-				l.addToken(l.determineType())
-			}*/
-			if l.current != "" && isValidIdentifier(l.current) {
-				l.current += string(char)
-				continue
-			}
-
-			// Start collecting number
-			l.current = string(char)
-
-			// Collect all digits before potential decimal
-			for i+1 < len(l.input) && unicode.IsDigit(rune(l.input[i+1])) {
-				l.current += string(l.input[i+1])
-				i++
-			}
-
-			// Check for decimal point
-			if i+1 < len(l.input) && rune(l.input[i+1]) == '.' {
-				l.current += "."
-				i++
-
-				// Collect all digits after decimal
-				for i+1 < len(l.input) && unicode.IsDigit(rune(l.input[i+1])) {
-					l.current += string(l.input[i+1])
-					i++
-				}
-			}
-
-			l.addToken(TokenNumber)
-			continue
-
-		default:
-			if l.current != "" {
-				l.addToken(l.determineType())
-			}
-		}
-
-		if !l.inString && !l.inComment {
-			l.position.Column++
-		}
+		i = index
 	}
 
 	// Handle any remaining token
@@ -419,7 +62,382 @@ func (l *Lexer) Tokenize(i int) ([]Token, error) {
 }
 
 func (l *Lexer) processToken(i int) (int, error) {
+	char := rune(l.input[i])
+	nextChar := rune(0)
+	if i+1 < len(l.input) {
+		nextChar = rune(l.input[i+1])
+	}
 
+	switch {
+	case char == '\n':
+		if l.inComment {
+			l.addToken(TokenComment)
+			l.inComment = false
+			l.current = ""
+		} else if l.inString || l.multiLineComment {
+			return i, nil
+		} else if l.current != "" && !l.inString {
+			l.addToken(l.determineType())
+		}
+		l.position.Line++
+		l.position.Column = 1
+		return i, nil
+
+	case char == '<' && nextChar == '?' && l.checkPHPTag(i) && (!l.multiLineComment && !l.inComment && !l.inString):
+		if l.current != "" {
+			l.addToken(l.determineType())
+		}
+		l.current = "<?php"
+		l.addToken(TokenPHP)
+		i += 4
+	case char == '*' && nextChar == '/' && !l.inString:
+		l.multiLineComment = false
+		l.addToken(TokenMultilineComment)
+		l.current = ""
+
+	case char == '/' && nextChar == '*' && !l.inString:
+		if l.current != "" {
+			l.addToken(l.determineType())
+		}
+
+		// Reset current and mark comment start
+		l.current = ""
+		commentStart := i
+		i += 2 // Skip /*
+
+		// Check if PHPDoc
+		isPHPDoc := false
+		if i < len(l.input) && rune(l.input[i]) == '*' {
+			isPHPDoc = true
+			i++ // Skip the third *
+		}
+
+		// Find end of comment while preserving structure
+		foundEnd := false
+		for i < len(l.input) {
+			// Check for comment end
+			if i+1 < len(l.input) &&
+				rune(l.input[i]) == '*' &&
+				rune(l.input[i+1]) == '/' {
+				// Include closing */
+				l.current = l.input[commentStart : i+2]
+				i++ // Position at last '/'
+				foundEnd = true
+				break
+			}
+
+			// Track line numbers
+			if rune(l.input[i]) == '\n' {
+				l.position.Line++
+				l.position.Column = 1
+			} else {
+				l.position.Column++
+			}
+			i++
+		}
+
+		// Error if comment not closed
+		if !foundEnd {
+			return i, fmt.Errorf("unclosed comment at line %d", l.position.Line)
+		}
+
+		// Add appropriate token
+		if isPHPDoc {
+			l.addToken(TokenMultilineComment)
+		} else {
+			l.addToken(TokenComment)
+		}
+		return i, nil
+
+	case (char == '/' && nextChar == '/') && !l.inString && !l.multiLineComment:
+		if l.current != "" {
+			l.addToken(l.determineType())
+		}
+		l.inComment = true
+		l.current = ""
+		i++
+		// Skip next forward slash
+		if unicode.IsSpace(rune(l.input[i+1])) {
+			i = l.skipSpaces(i)
+		}
+
+	case l.multiLineComment:
+		l.current += string(char)
+
+	case l.inComment:
+		l.current += string(char)
+
+	case l.inString:
+		l.current += string(char)
+		if char == l.stringChar && rune(l.input[i-1]) != '\\' {
+			l.inString = false
+			l.addToken(TokenString)
+			l.stringChar = 0
+		}
+	case char == '[' && !l.inString && !l.inComment:
+		if l.current != "" {
+			l.addToken(l.determineType())
+			l.current = ""
+		}
+		l.inArrayAccess = true
+		newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
+		if err != nil {
+			return i, err
+		}
+		l.tokens = append(l.tokens, arrayToken)
+		i = newIndex - 1
+		l.inArrayAccess = false
+
+	case char == '"' || char == '\'' && !l.arrayElement:
+		if l.current != "" {
+			l.addToken(l.determineType())
+		}
+		l.inString = true
+		l.stringChar = char
+		l.current = string(char)
+		//r
+	case char == '$' && !l.inString && !l.inComment && !l.multiLineComment:
+		i++
+		if i < len(l.input) && unicode.IsDigit(rune(l.input[i])) {
+			for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
+				l.current += string(l.input[i])
+				i++
+			}
+			return i, errors.New("lexer error: Invalid variable name " + l.current)
+		}
+
+		for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
+			l.current += string(l.input[i])
+			i++
+		}
+		i = l.skipSpaces(i)
+		if i < len(l.input) && rune(l.input[i]) == '-' && rune(l.input[i+1]) == '>' {
+			i += 2
+			i = l.skipSpaces(i)
+			if l.current == "this" {
+				l.addToken(TokenInstanceCall)
+			} else {
+				l.addToken(TokenObjectCall)
+			}
+			for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
+				l.current += string(l.input[i])
+				i++
+			}
+			if i < len(l.input) && rune(l.input[i]) == '(' {
+				l.addToken(TokenFunctionCall)
+				i--
+			} else {
+				l.addToken(TokenVariableCall)
+				i--
+			}
+
+		} else if i < len(l.input) && rune(l.input[i]) == '=' && rune(l.input[i+1]) == '>' {
+			l.addToken(TokenArrayKey)
+			l.current = l.input[i : i+2]
+			l.addToken(TokenSymbol)
+			i += 2
+			i = l.skipSpaces(i)
+			if rune(l.input[i]) == '$' {
+				i++
+				for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
+					l.current += string(l.input[i])
+					i++
+				}
+			}
+			l.addToken(TokenArrayValue)
+			i--
+		} else if i < len(l.input) && rune(l.input[i]) == '(' {
+			l.addToken(TokenFunctionCall)
+			i--
+		} else if rune(l.input[i]) == ';' {
+			l.addToken(TokenVariableDeclaration)
+			i--
+		} else if i < len(l.input) && rune(l.input[i]) == '=' {
+			if l.tokens[len(l.tokens)-1].Type == TokenVisibility || l.tokens[len(l.tokens)-2].Type == TokenVisibility {
+				l.addToken(TokenVariableDeclaration)
+				i--
+			} else {
+				l.addToken(TokenVariableCall)
+				i--
+
+			}
+		} else {
+			l.addToken(TokenVariable)
+			i--
+		}
+
+	case l.arrayElement:
+		if char == ';' {
+			l.arrayElement = false
+			return i, nil
+		} else if char == ',' {
+			l.addToken(TokenArrayElement)
+		}
+	case unicode.IsSpace(char):
+		if l.current == "function" && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
+			l.addToken(TokenFunctionDeclaration)
+
+		} else if l.current != "" && !l.inString && !l.inComment && !l.multiLineComment {
+			l.addToken(l.determineType())
+		}
+
+	case char == '#':
+		if l.current == "" {
+			if err := l.tokenizeAttribute(); err != nil {
+				return i, err
+			}
+		}
+
+	case char == ':':
+		if i+1 < len(l.input) && rune(l.input[i+1]) == ':' {
+			if l.current != "" {
+				l.addToken(TokenStaticClassAccess)
+			}
+			l.tokens = append(l.tokens, Token{
+				Type:     TokenScopeResolution,
+				Value:    "::",
+				Position: l.position,
+			})
+			i++ // skip the next colon
+		} else {
+			if l.current != "" {
+				l.addToken(l.determineType())
+			}
+			l.tokens = append(l.tokens, Token{
+				Type:     TokenSymbol,
+				Value:    ":",
+				Position: l.position,
+			})
+		}
+	case isSymbol(char):
+		if newIndex, found := l.tryParseCompoundSymbol(i); found {
+			i = newIndex
+			return i, nil
+		}
+		if newIndex, found := l.tryParseTypeCast(i); found {
+			i = newIndex
+			return i, nil
+		}
+		if l.current == "array" && string(char) == "(" {
+			l.addToken(TokenArrayType)
+			l.current = string(char)
+			l.addToken(TokenSymbol)
+			l.current = ""
+			newIndex, err := l.tokenizeArrayElements(i + 1)
+			if err != nil {
+				return i, err
+			}
+			i = newIndex
+			i--
+
+		} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
+			l.addToken(TokenFunctionName)
+			l.current = string(char)
+			l.addToken(TokenSymbol)
+			index, paramTokens, paramInit, err := l.tokenizeFunctionParameters(i + 1)
+			if err != nil {
+				return i, err
+			}
+			i = index
+			l.tokens = append(l.tokens, paramTokens...)
+			if l.input[i] == ')' {
+				l.current = ""
+				l.current = ")"
+				l.addToken(TokenSymbol)
+				i++
+			} else {
+				fmt.Println(errors.New("lexer error: Expected ) got" + string(l.input[i])))
+			}
+			i = l.skipSpaces(i)
+			if l.input[i] == '{' {
+				l.current = ""
+				l.current = "{"
+				l.addToken(TokenSymbol)
+				i++
+			} else {
+				fmt.Println(errors.New("lexer error: Expected { got" + string(l.input[index])))
+			}
+
+			l.tokens = append(l.tokens, paramInit...)
+			i = l.skipSpaces(i)
+			i--
+			return i, nil
+		} else if l.current != "" && string(char) == "(" && isValidIdentifier(l.current) {
+			if l.current == "foreach" || l.current == "catch" || l.current == "switch" {
+				l.addToken(TokenKeyword)
+			} else {
+				l.addToken(TokenFunctionCall)
+			}
+
+			l.current = string(char)
+			l.addToken(TokenSymbol)
+			return i, nil
+		} else if l.current != "" {
+			l.addToken(l.determineType())
+			l.current = string(char)
+			l.addToken(TokenSymbol)
+		} else {
+			l.tokens = append(l.tokens, Token{
+				Type:     TokenSymbol,
+				Value:    string(char),
+				Position: l.position,
+			})
+		}
+
+	case unicode.IsLetter(char) || char == '_':
+		if l.current != "" && isSymbol(rune(l.current[0])) {
+			l.addToken(l.determineType())
+		}
+		l.current += string(char)
+
+	case unicode.IsDigit(char):
+		/*if l.current != "" && !l.invalidCombination {
+			l.addToken(l.determineType())
+		}*/
+		if l.current != "" && isValidIdentifier(l.current) {
+			l.current += string(char)
+			return i, nil
+		}
+
+		// Start collecting number
+		l.current = string(char)
+
+		// Collect all digits before potential decimal
+		for i+1 < len(l.input) && unicode.IsDigit(rune(l.input[i+1])) {
+			l.current += string(l.input[i+1])
+			i++
+		}
+
+		// Check for decimal point
+		if i+1 < len(l.input) && rune(l.input[i+1]) == '.' {
+			l.current += "."
+			i++
+
+			// Collect all digits after decimal
+			for i+1 < len(l.input) && unicode.IsDigit(rune(l.input[i+1])) {
+				l.current += string(l.input[i+1])
+				i++
+			}
+			l.addToken(TokenNumber)
+		} else if i+1 < len(l.input) && (unicode.IsDigit(rune(l.input[i+1])) || unicode.IsLetter(rune(l.input[i+1]))) {
+			for i+1 < len(l.input) && (unicode.IsDigit(rune(l.input[i+1])) || unicode.IsLetter(rune(l.input[i+1]))) {
+				l.current += string(l.input[i+1])
+				i++
+			}
+			l.addToken(TokenIdent)
+		}
+
+		return i, nil
+
+	default:
+		if l.current != "" {
+			l.addToken(l.determineType())
+		}
+	}
+
+	if !l.inString && !l.inComment {
+		l.position.Column++
+	}
 	return i, nil
 }
 
@@ -587,6 +605,10 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 			} else {
 				for i < len(l.input) {
 					if rune(l.input[i]) == ',' || rune(l.input[i]) == ')' {
+						l.tokens = append(l.tokens, Token{
+							Type:  TokenSymbol,
+							Value: string(l.input[i]),
+						})
 						// End of expression
 						break
 					}
