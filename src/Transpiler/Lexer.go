@@ -20,12 +20,12 @@ type Lexer struct {
 	inVariableDeclaration bool
 	inVariableCall        bool
 	invalidCombination    bool
-	arrayElement          bool
+	debug                 int
 	multiLineComment      bool
 	inArrayAccess         bool
 	compoundSymbols       map[string]bool
 	typeCasts             map[string]bool
-	stringChar            rune
+	stringQuoteChar       rune
 }
 
 func NewLexer(input string) *Lexer {
@@ -90,12 +90,12 @@ func (l *Lexer) processToken(i int) (int, error) {
 		l.current = "<?php"
 		l.addToken(TokenPHP)
 		i += 4
-	case char == '*' && nextChar == '/' && !l.inString:
+	case char == '*' && nextChar == '/' && !l.inString && !l.inComment && l.multiLineComment:
 		l.multiLineComment = false
 		l.addToken(TokenMultilineComment)
 		l.current = ""
 
-	case char == '/' && nextChar == '*' && !l.inString:
+	case char == '/' && nextChar == '*' && !l.inString && !l.inComment:
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
@@ -154,46 +154,88 @@ func (l *Lexer) processToken(i int) (int, error) {
 			l.addToken(l.determineType())
 		}
 		l.inComment = true
-		l.current = ""
-		i++
-		// Skip next forward slash
-		if unicode.IsSpace(rune(l.input[i+1])) {
-			i = l.skipSpaces(i)
-		}
+		l.current = "//" // Start with the comment markers
+		i++              // Skip second slash
 
 	case l.multiLineComment:
 		l.current += string(char)
 
 	case l.inComment:
-		l.current += string(char)
+		// Continue adding characters until we hit a newline
+		if char == '\n' {
+			l.addToken(TokenComment)
+			l.inComment = false
+		} else {
+			l.current += string(char)
+		}
 
 	case l.inString:
-		l.current += string(char)
-		if char == l.stringChar && rune(l.input[i-1]) != '\\' {
-			l.inString = false
-			l.addToken(TokenString)
-			l.stringChar = 0
-		}
-	case char == '[' && !l.inString && !l.inComment:
-		if l.current != "" {
-			l.addToken(l.determineType())
-			l.current = ""
-		}
-		l.inArrayAccess = true
-		newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
-		if err != nil {
-			return i, err
-		}
-		l.tokens = append(l.tokens, arrayToken)
-		i = newIndex - 1
-		l.inArrayAccess = false
+		escaped := false
+		for i < len(l.input) {
+			char := rune(l.input[i])
 
-	case char == '"' || char == '\'' && !l.arrayElement:
+			if escaped {
+				// If we're in escaped mode, add the character literally
+				l.current += string(char)
+				escaped = false
+				i++
+				continue
+			}
+
+			// Check for escape character
+			if char == '\\' {
+				l.current += string(char)
+				escaped = true
+				i++
+				continue
+			}
+
+			// Check for closing quote
+			if char == l.stringQuoteChar && !escaped {
+				l.current += string(char)
+				l.inString = false
+				l.addToken(TokenString)
+				l.stringQuoteChar = 0
+				break
+			}
+
+			l.current += string(char)
+			i++
+		}
+
+	case char == '[' && !l.inString && !l.inComment && !l.multiLineComment:
+		if l.tokens[len(l.tokens)-1].Type == TokenVariable || l.tokens[len(l.tokens)-1].Type == TokenVariableCall || l.tokens[len(l.tokens)-1].Type == TokenVariableDeclaration || l.tokens[len(l.tokens)-1].Type == TokenArrayAccess || l.tokens[len(l.tokens)-1].Type == TokenInstanceCall || l.tokens[len(l.tokens)-1].Type == TokenObjectCall {
+			if l.current != "" {
+				l.addToken(l.determineType())
+				l.current = ""
+			}
+			l.inArrayAccess = true
+			newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
+			if err != nil {
+				return i, err
+			}
+			l.tokens = append(l.tokens, arrayToken)
+			i = newIndex - 1
+			l.inArrayAccess = false
+		} else {
+			if l.current != "" {
+				l.addToken(l.determineType())
+				l.current = ""
+			}
+			newIndex, callbackToken, err := l.tokenizeCallback(i)
+			if err != nil {
+				return i, err
+			}
+			l.tokens = append(l.tokens, callbackToken)
+			i = newIndex - 1
+		}
+
+	case char == '"' || char == '\'':
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
 		l.inString = true
-		l.stringChar = char
+		l.stringQuoteChar = char
 		l.current = string(char)
 		//r
 	case char == '$' && !l.inString && !l.inComment && !l.multiLineComment:
@@ -266,16 +308,17 @@ func (l *Lexer) processToken(i int) (int, error) {
 			i--
 		}
 
-	case l.arrayElement:
-		if char == ';' {
-			l.arrayElement = false
-			return i, nil
-		} else if char == ',' {
-			l.addToken(TokenArrayElement)
-		}
 	case unicode.IsSpace(char):
 		if l.current == "function" && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
 			l.addToken(TokenFunctionDeclaration)
+
+		} else if len(l.tokens) > 0 && l.tokens[len(l.tokens)-1].Type == TokenKeyword &&
+			l.tokens[len(l.tokens)-1].Value == "else" &&
+			l.current == "if" {
+			// Handle else if combination
+			l.tokens = l.tokens[:len(l.tokens)-1]
+			l.current = "elseif"
+			l.addToken(TokenKeyword)
 
 		} else if l.current != "" && !l.inString && !l.inComment && !l.multiLineComment {
 			l.addToken(l.determineType())
@@ -331,6 +374,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 			i--
 
 		} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
+
 			l.addToken(TokenFunctionName)
 			l.current = string(char)
 			l.addToken(TokenSymbol)
@@ -363,7 +407,17 @@ func (l *Lexer) processToken(i int) (int, error) {
 			i--
 			return i, nil
 		} else if l.current != "" && string(char) == "(" && isValidIdentifier(l.current) {
-			if l.current == "foreach" || l.current == "catch" || l.current == "switch" {
+			if len(l.tokens) > 0 &&
+				l.tokens[len(l.tokens)-1].Type == TokenKeyword &&
+				l.tokens[len(l.tokens)-1].Value == "else" &&
+				l.current == "if" {
+				// Handle else if combination
+				l.tokens = l.tokens[:len(l.tokens)-1]
+				l.current = "elseif"
+				l.addToken(TokenKeyword)
+			} else if l.current == "foreach" || l.current == "catch" ||
+				l.current == "switch" || l.current == "if" ||
+				l.current == "while" || l.current == "for" {
 				l.addToken(TokenKeyword)
 			} else {
 				l.addToken(TokenFunctionCall)
@@ -575,6 +629,7 @@ func isSymbol(char rune) bool {
 
 func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 	depth := 1 // Start at depth 1  everytime we encounter an opening parenthesis
+	ExpressionDepth := 0
 	i := startIndex
 	isKey := true // Track if we're processing a key or value
 	for i < len(l.input) {
@@ -586,7 +641,7 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 
 		switch {
 		case char == '(' && !l.inString:
-			if l.current == "array" && !isKey {
+			if l.current == "array" {
 				// Handle nested array
 				if l.current != "" {
 					l.addToken(TokenArrayType)
@@ -603,15 +658,38 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 				l.addToken(TokenSymbol)
 				i = newIndex
 			} else {
+				ExpressionDepth++
+				if l.current != "" {
+					l.addToken(TokenFunctionCall)
+				}
+				l.current = string(char)
+				l.addToken(TokenSymbol)
+				i++
+
 				for i < len(l.input) {
-					if rune(l.input[i]) == ',' || rune(l.input[i]) == ')' {
-						l.tokens = append(l.tokens, Token{
-							Type:  TokenSymbol,
-							Value: string(l.input[i]),
-						})
-						// End of expression
-						break
+					if rune(l.input[i]) == ')' {
+						ExpressionDepth--
+						if ExpressionDepth == 0 {
+							if l.current != "" {
+								l.addToken(l.determineType())
+								l.tokens = append(l.tokens, Token{
+									Type:  TokenSymbol,
+									Value: string(l.input[i]),
+								})
+								break
+							} else {
+								l.tokens = append(l.tokens, Token{
+									Type:  TokenSymbol,
+									Value: string(l.input[i]),
+								})
+								break
+							}
+						}
+
+					} else if rune(l.input[i]) == '(' {
+						ExpressionDepth++
 					}
+
 					newIndex, err := l.processToken(i)
 					if err != nil {
 						return i, err
@@ -655,6 +733,10 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 
 		case char == ',' && !l.inString && depth == 1:
 			// Only process commas at the current array depth
+			if l.current == "exponent" {
+				fmt.Println("exponent")
+
+			}
 			if l.current != "" {
 				l.tokens = append(l.tokens, Token{
 					Type:     TokenArrayElement,
@@ -1664,42 +1746,55 @@ func (l *Lexer) tokenizePropertyValue(startIndex int) (int, string, error) {
 func (l *Lexer) tokenizeArrayAccess(startIndex int) (int, Token, error) {
 	i := startIndex
 	var value strings.Builder
-	depth := 0 // Track nested brackets
-
-	// Add the first [
-	//value.WriteString("[")
+	depth := 0
+	inString := false
+	escaped := false
+	stringQuote := rune(0)
 
 	for i < len(l.input) {
 		char := rune(l.input[i])
 
-		switch char {
-		case '[':
-			depth++
+		if escaped {
 			value.WriteRune(char)
-		case ']':
-			depth--
-			value.WriteRune(char)
-			if depth == 0 {
-				return i + 1, Token{
-					Type:     TokenArrayAccess,
-					Value:    value.String(),
-					Position: l.position,
-				}, nil
-			}
-		case '\'', '"': // Handle string keys
-			quotChar := char
-			value.WriteRune(char)
-			i++
-			for i < len(l.input) && rune(l.input[i]) != quotChar {
-				value.WriteRune(rune(l.input[i]))
-				i++
-			}
-			if i < len(l.input) {
-				value.WriteRune(quotChar)
-			}
-		case '$':
+			escaped = false
 			i++
 			continue
+		}
+
+		switch char {
+		case '\\':
+			value.WriteRune(char)
+			escaped = true
+
+		case '\'', '"':
+			if !inString {
+				inString = true
+				stringQuote = char
+			} else if char == stringQuote {
+				inString = false
+				stringQuote = 0
+			}
+			value.WriteRune(char)
+
+		case '[':
+			if !inString {
+				depth++
+			}
+			value.WriteRune(char)
+
+		case ']':
+			if !inString {
+				depth--
+				if depth == 0 {
+					value.WriteRune(char)
+					return i + 1, Token{
+						Type:     TokenArrayAccess,
+						Value:    value.String(),
+						Position: l.position,
+					}, nil
+				}
+			}
+			value.WriteRune(char)
 
 		default:
 			value.WriteRune(char)
@@ -1709,6 +1804,7 @@ func (l *Lexer) tokenizeArrayAccess(startIndex int) (int, Token, error) {
 
 	return i, Token{}, fmt.Errorf("unterminated array access at position %d", startIndex)
 }
+
 func (l *Lexer) skipSpaces(i int) int {
 	for l.input[i] == ' ' || l.input[i] == '\t' || l.input[i] == '\n' || l.input[i] == '\r' {
 		i++
@@ -1744,6 +1840,7 @@ func (l *Lexer) initCompoundSymbols() {
 		"^=":  true,
 		"<<=": true,
 		">>=": true,
+		"==":  true,
 	}
 }
 
@@ -1767,6 +1864,10 @@ func (l *Lexer) tryParseCompoundSymbol(i int) (int, bool) {
 		threeChar := string(l.input[i]) + string(l.input[i+1]) + string(l.input[i+2])
 		if l.compoundSymbols[threeChar] {
 			l.current = threeChar
+			//Debug
+			if threeChar == "==0" {
+				fmt.Println("==0")
+			}
 			l.addToken(TokenSymbol)
 			return i + 2, true
 		}
@@ -1814,4 +1915,52 @@ func (l *Lexer) tryParseTypeCast(i int) (int, bool) {
 	}
 
 	return i, false
+}
+
+func (l *Lexer) tokenizeCallback(startIndex int) (int, Token, error) {
+	i := startIndex
+	var value strings.Builder
+	depth := 0
+	inString := false
+	stringChar := rune(0)
+
+	for i < len(l.input) {
+		if i >= len(l.input) {
+			return i, Token{}, fmt.Errorf("unexpected end of input during callback at position %d", i)
+		}
+
+		char := rune(l.input[i])
+
+		switch {
+		case (char == '\'' || char == '"') && !inString:
+			inString = true
+			stringChar = char
+			value.WriteRune(char)
+
+		case char == stringChar && inString && (i == 0 || rune(l.input[i-1]) != '\\'):
+			inString = false
+			value.WriteRune(char)
+
+		case char == '[' && !inString:
+			depth++
+			value.WriteRune(char)
+
+		case char == ']' && !inString:
+			depth--
+			value.WriteRune(char)
+			if depth == 0 {
+				return i + 1, Token{
+					Type:     TokenCallback,
+					Value:    value.String(),
+					Position: l.position,
+				}, nil
+			}
+
+		default:
+			value.WriteRune(char)
+		}
+		i++
+	}
+
+	return i, Token{}, fmt.Errorf("unterminated callback at position %d", startIndex)
 }

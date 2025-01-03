@@ -41,6 +41,8 @@ func (p *Parser) Parse() (*Node, error) {
 			p.root.Children = append(p.root.Children, node)
 		}
 	}
+
+	//Debug
 	fmt.Println("Parsing completed")
 
 	return p.root, nil
@@ -95,6 +97,8 @@ func (p *Parser) Statement() (*Node, error) {
 			stmt, err = p.IfStatement()
 		case "while":
 			stmt, err = p.WhileStatement()
+		case "do":
+			stmt, err = p.ParseDoWhileStatement()
 		case "echo":
 			stmt, err = p.EchoStatement()
 		case "class":
@@ -118,13 +122,20 @@ func (p *Parser) Statement() (*Node, error) {
 			if e != nil {
 				return nil, e
 			}
+		case "continue":
+			stmt = &Node{Type: NodeContinueStatement, Value: "continue"}
+			p.Advance()
+			e := p.expect(TokenSymbol, ";")
+			if e != nil {
+				return nil, e
+			}
 
 		default:
 			return nil, fmt.Errorf("unexpected keyword: %v", token.Value)
 		}
 	case TokenVisibility:
 		stmt, err = p.propertyDeclarationStatement()
-	case TokenVariableDeclaration, TokenVariableCall:
+	case TokenVariableDeclaration:
 		stmt, err = p.VariableStatement()
 	case TokenSymbol:
 		if token.Value == ";" {
@@ -138,14 +149,14 @@ func (p *Parser) Statement() (*Node, error) {
 		stmt, err = p.ParseFunctionDeclaration(p.root)
 	case TokenMultilineComment:
 		stmt, err = p.ParsePHPDocComment()
-	case TokenArrayType:
-		stmt, err = p.ParseArrayInitialization()
+	/*case TokenArrayType:
+	stmt, err = p.ParseArrayInitialization()*/
 	case TokenParameterInit:
 		stmt, err = p.ParseParameterInit()
 		p.Advance()
-	case TokenFunctionCall:
-		stmt, err = p.parseFunctionCall(nil)
-	case TokenInstanceCall:
+	/*case TokenFunctionCall:
+	stmt, err = p.parseFunctionCall(nil)*/
+	/*case TokenInstanceCall:
 		node, err := p.ParseInstanceCall(&Node{
 			Type:     NodePointerReceiverReference,
 			Children: make([]*Node, 0),
@@ -165,8 +176,8 @@ func (p *Parser) Statement() (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		return node, nil
-	case TokenTrue:
+		return node, nil*/
+	/*case TokenTrue:
 		stmt = &Node{Type: NodeLiteral, Value: "true"}
 		p.Advance()
 	case TokenFalse:
@@ -177,26 +188,26 @@ func (p *Parser) Statement() (*Node, error) {
 		p.Advance()
 	case TokenString:
 		stmt = &Node{Type: NodeString, Value: token.Value}
+		p.Advance()*/
+	/*case TokenStaticClassAccess:
+	stmt, err = p.ParseStaticClassAccess()
+	if err != nil {
+		return nil, err
+	}
+	if p.CurrentToken().Type == TokenScopeResolution {
+		stmt.Children = append(stmt.Children, &Node{Type: NodeScopeResolution, Value: "::"})
+	} else {
+		return nil, fmt.Errorf("expected ::, got %v", p.CurrentToken().Value)
+	}
+	p.Advance()
+	stmt.Children = append(stmt.Children, p.parseStaticAccess(stmt))*/
+	/*case TokenIdent:
+	if token.Value == "switch" {
+		stmt, err = p.ParseSwitchStatement()
+	} else {
+		stmt = &Node{Type: NodeIdent, Value: token.Value}
 		p.Advance()
-	case TokenStaticClassAccess:
-		stmt, err = p.ParseStaticClassAccess()
-		if err != nil {
-			return nil, err
-		}
-		if p.CurrentToken().Type == TokenScopeResolution {
-			stmt.Children = append(stmt.Children, &Node{Type: NodeScopeResolution, Value: "::"})
-		} else {
-			return nil, fmt.Errorf("expected ::, got %v", p.CurrentToken().Value)
-		}
-		p.Advance()
-		stmt.Children = append(stmt.Children, p.parseStaticAccess(stmt))
-	case TokenIdent:
-		if token.Value == "switch" {
-			stmt, err = p.ParseSwitchStatement()
-		} else {
-			stmt = &Node{Type: NodeIdent, Value: token.Value}
-			p.Advance()
-		}
+	}*/
 
 	default:
 		stmt, err = p.Expression()
@@ -239,7 +250,7 @@ func (p *Parser) IfStatement() (*Node, error) {
 	}
 	node.Children = append(node.Children, body)
 
-	for !p.IsAtEnd() && p.CurrentToken().Value == "elseif" {
+	for !p.IsAtEnd() && (p.CurrentToken().Value == "elseif" || p.CurrentToken().Value == "else if") {
 		p.Advance() // consume 'elseif'
 
 		elseIfNode := &Node{Type: NodeElseIfStatement}
@@ -300,9 +311,18 @@ func (p *Parser) ParseForeachStatement() (*Node, error) {
 	}
 	node.Children = append(node.Children, arrayExpr)
 
-	// Expect 'as'
-	if err := p.expect(TokenKeyword, "as"); err != nil {
-		return nil, err
+	if p.CurrentToken().Value == "as" {
+		// Expect 'as'
+		if err := p.expect(TokenKeyword, "as"); err != nil {
+			return nil, err
+		}
+	} else if p.CurrentToken().Value == "AS" {
+		// Expect 'as'
+		if err := p.expect(TokenKeyword, "AS"); err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, fmt.Errorf("expected 'as' or 'AS', got %v", p.peek().Value)
 	}
 
 	// Parse key if present
@@ -393,6 +413,12 @@ func (p *Parser) ParseForStatement() (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
+
+		//Debug
+		if condExpr.Children[1].Value == "cnt" {
+			fmt.Println("cnt")
+		}
+
 		node.Children = append(node.Children, condExpr)
 	}
 
@@ -492,6 +518,29 @@ func (p *Parser) WhileStatement() (*Node, error) {
 	return node, nil
 }
 
+func (p *Parser) ParseDoWhileStatement() (*Node, error) {
+	node := &Node{Type: NodeDoWhileStatement, Value: p.CurrentToken().GetText()}
+
+	p.Advance() // consume 'do'
+
+	body, err := p.ParseBlock()
+	if err != nil {
+		return nil, err
+	}
+	node.Children = append(node.Children, body)
+
+	if err := p.expect(TokenKeyword, "while"); err != nil {
+		return nil, err
+	}
+	condition, err := p.ParseCondition()
+	if err != nil {
+		return nil, err
+	}
+	node.Children = append(node.Children, condition)
+
+	return node, nil
+}
+
 func (p *Parser) EchoStatement() (*Node, error) {
 	p.Advance() // consume 'echo'
 	node := &Node{Type: NodeExpression}
@@ -500,7 +549,7 @@ func (p *Parser) EchoStatement() (*Node, error) {
 	if p.CurrentToken().Type == TokenString {
 		node.Children = append(node.Children, &Node{Type: NodeString, Value: p.CurrentToken().Value})
 		p.Advance()
-	} else if p.CurrentToken().Type == TokenVariable {
+	} else if p.CurrentToken().Type == TokenVariable || p.CurrentToken().Type == TokenVariableCall {
 		str, err := p.VariableStatement()
 		if err != nil {
 			return nil, err
@@ -545,7 +594,7 @@ func (p *Parser) VariableStatement() (*Node, error) {
 	// Handle both declarations and calls
 	if p.CurrentToken().Type == TokenVariableDeclaration {
 		node.Meta["isDeclaration"] = true
-	} else if p.CurrentToken().Type == TokenVariableCall {
+	} else if p.CurrentToken().Type == TokenVariableCall || p.CurrentToken().Type == TokenVariable {
 		node.Meta["isCall"] = true
 	} else {
 		return nil, fmt.Errorf("expected variable declaration or call, got %v", p.CurrentToken().Type)
@@ -608,7 +657,7 @@ func (p *Parser) ParseCondition() (*Node, error) {
 			})
 		case TokenIdent:
 			switch p.CurrentToken().Value {
-			case "&&", "AND":
+			/*case "&&", "AND":
 				condition.Children = append(condition.Children, &Node{
 					Type:  NodeLogicalAnd,
 					Value: "&&",
@@ -617,7 +666,7 @@ func (p *Parser) ParseCondition() (*Node, error) {
 				condition.Children = append(condition.Children, &Node{
 					Type:  NodeLogicalOr,
 					Value: "||",
-				})
+				})*/
 			default:
 				condition.Children = append(condition.Children, &Node{
 					Type:  NodeIdent,
@@ -691,6 +740,7 @@ func (p *Parser) ParseBlock() (*Node, error) {
 	body := &Node{Type: NodeBody}
 	for !p.IsAtEnd() && p.CurrentToken().Value != "}" {
 		stmt, err := p.Statement()
+
 		if err != nil {
 			return nil, err
 		}
@@ -711,9 +761,9 @@ func (p *Parser) Expression() (*Node, error) {
 	token := p.CurrentToken()
 
 	switch token.Type {
-	case TokenArrayType:
+	/*case TokenArrayType:
 
-		return p.ParseArrayInitialization()
+	return p.ParseArrayInitialization()*/
 	/*case TokenVariableCall:
 	p.Advance()
 	// Check if this is an array access
@@ -725,11 +775,11 @@ func (p *Parser) Expression() (*Node, error) {
 		Value: token.Value,
 	}, nil*/
 
-	case TokenArrayElement:
-		return &Node{
-			Type:  NodeArrayElement,
-			Value: token.Value,
-		}, nil
+	/*case TokenArrayElement:
+	return &Node{
+		Type:  NodeArrayElement,
+		Value: token.Value,
+	}, nil*/
 
 	/*case TokenString, TokenNumber:
 	p.Advance()
@@ -789,7 +839,7 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 			break*/
 	}
 
-	if len(node.Children) > 0 {
+	/*if len(node.Children) > 0 {
 		for _, child := range node.Children {
 			if len(child.Children) == 1 {
 				if child.Children[0].Type == NodeArrayInit {
@@ -799,11 +849,7 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 
 							return nil, err
 						}
-						/*if p.CurrentToken().Value == ")" {
-							p.Advance()
-							return node, nil
 
-						}*/
 
 						return node, nil
 
@@ -818,11 +864,7 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 
 							return nil, err
 						}
-						/*if p.CurrentToken().Value == ")" {
-							p.Advance()
-							return node, nil
 
-						}*/
 
 						return node, nil
 
@@ -830,11 +872,15 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 				}
 			}
 		}
-	}
+	}*/
 
 	if err := p.expect(TokenSymbol, ")"); err != nil {
 
 		return nil, err
+	}
+
+	if p.depth > 0 {
+		p.depth--
 	}
 	return node, nil
 
@@ -855,7 +901,10 @@ func (p *Parser) ParseArrayElement() (*Node, error) {
 		}
 		node.Children = append(node.Children, keyNode)
 		p.Advance()
-
+		//Debug
+		if p.CurrentToken().Value == "listtype" {
+			fmt.Println("listtype")
+		}
 		// Expect =>
 		if p.CurrentToken().Type != TokenOperator || p.CurrentToken().Value != "=>" {
 			return nil, fmt.Errorf("expected '=>' after array key, got %v", p.CurrentToken().Value)
@@ -871,7 +920,7 @@ func (p *Parser) ParseArrayElement() (*Node, error) {
 
 	node.Children = append(node.Children, value)
 
-	if value.Type == NodeArrayInit {
+	/*if value.Type == NodeArrayInit {
 		p.depth++
 		if (p.depth > 2) && p.CurrentToken().Value == ")" {
 			p.Advance()
@@ -881,14 +930,19 @@ func (p *Parser) ParseArrayElement() (*Node, error) {
 		}
 
 	} else {
-		p.Advance()
+		if value.Type != NodeFunctionCall {
+			p.Advance()
+		}
+	}*/
+
+	if value.Type == NodeArrayInit {
+		p.depth++
+		return node, nil
 	}
 
-	/*if p.CurrentToken().Value == ")" {
-		return node, nil
-	} else {
+	if value.Type != NodeFunctionCall {
 		p.Advance()
-	}*/
+	}
 
 	return node, nil
 }
@@ -932,23 +986,26 @@ func (p *Parser) ParseArrayAccess() (*Node, error) {
 }
 
 var binaryPrecedence = map[string]int{
-	"||": 1, "OR": 3, // logical OR
-	"&&": 2, "AND": 2, // logical AND
-	"|":  3,                              // bitwise OR
-	"^":  4,                              // bitwise XOR
-	"&":  5,                              // bitwise AND
-	"==": 6, "!=": 6, "===": 6, "!==": 6, // equality
-	"<": 7, "<=": 7, ">": 7, ">=": 7, // comparison
-	"<<": 8, ">>": 8, // bit shift
-	"+": 9, "-": 9, // addition and subtraction
-	"*": 10, "/": 10, "%": 10, // multiplication, division, modulo
-	".":          11, // string concatenation
-	"instanceof": 12, // instanceof operator
+	"OR":  1,                                       // logical or
+	"XOR": 2,                                       // logical xor
+	"||":  3,                                       // logical or
+	"&&":  4,                                       // logical and
+	"AND": 5,                                       // logical and
+	"|":   6,                                       // bitwise or
+	"^":   7,                                       // bitwise xor
+	"&":   8,                                       // bitwise and
+	"==":  9, "!=": 9, "===": 9, "!==": 9, "<>": 9, // equality
+	"<": 10, "<=": 10, ">": 10, ">=": 10, "<=>": 10, // comparison
+	"<<": 11, ">>": 11, // bitwise shift
+	"+": 12, "-": 12, // arithmetic
+	"*": 13, "/": 13, "%": 13, // arithmetic
+	".":          14, // string concatenation
+	"instanceof": 15, // type operators
 }
 
 func (p *Parser) TernaryExpression() (*Node, error) {
 	// Parse the condition
-	condition, err := p.AssignmentExpression()
+	condition, err := p.AssignmentExpression(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -958,7 +1015,7 @@ func (p *Parser) TernaryExpression() (*Node, error) {
 		p.Advance() // consume ?
 
 		// Parse true expression
-		trueExpr, err := p.AssignmentExpression()
+		trueExpr, err := p.AssignmentExpression(nil)
 		if err != nil {
 			return nil, err
 		}
@@ -969,7 +1026,7 @@ func (p *Parser) TernaryExpression() (*Node, error) {
 		p.Advance() // consume :
 
 		// Parse false expression
-		falseExpr, err := p.AssignmentExpression()
+		falseExpr, err := p.AssignmentExpression(nil)
 		if err != nil {
 			return nil, err
 		}
@@ -984,15 +1041,19 @@ func (p *Parser) TernaryExpression() (*Node, error) {
 	return condition, nil
 }
 
-func (p *Parser) AssignmentExpression() (*Node, error) {
-	left, err := p.BinaryExpression(1) // Start with lowest precedence
-	if err != nil {
-		return nil, err
+func (p *Parser) AssignmentExpression(node *Node) (*Node, error) {
+	left := node
+	if node == nil {
+		l, err := p.BinaryExpression(1) // Start with lowest precedence
+		if err != nil {
+			return nil, err
+		}
+		left = l
 	}
 
 	if p.CurrentToken().Type == TokenSymbol {
 		switch p.CurrentToken().Value {
-		case "=", "!", "+", "-", "*", "/", ".", "%", "&", "|", "^", "<<=", ">>=", "!==", "===", "!=", "==", "<", ">", "<=", ">=", "&&", "||", "AND", "OR", "+=", "-=", "*=", "/=", ".=", "%=", "&=", "|=", "^=", "<<", ">>", "=>", "->":
+		case "=", "!", "+", "-", "*", "/", ".", "%", "&", "|", "^", "<<=", ">>=", "!==", "===", "!=", "==", "<", ">", "<=", ">=", "&&", "||", "AND", "OR", "XOR", "+=", "-=", "*=", "/=", ".=", "%=", "&=", "|=", "^=", "<<", ">>", "=>", "->":
 			var node *Node
 			if (p.CurrentToken().Value+p.peek().Value+p.tokens[p.current+2].Value) == "!==" || (p.CurrentToken().Value+p.peek().Value+p.tokens[p.current+2].Value) == "===" {
 				node = &Node{
@@ -1019,7 +1080,7 @@ func (p *Parser) AssignmentExpression() (*Node, error) {
 
 			p.Advance() // consume operator
 
-			right, err := p.AssignmentExpression()
+			right, err := p.AssignmentExpression(nil)
 			if err != nil {
 				return nil, err
 			}
@@ -1188,6 +1249,14 @@ func (p *Parser) PrimaryExpression() (*Node, error) {
 			if err != nil {
 				return nil, err
 			}
+			if (p.CurrentToken().Type == TokenSymbol || p.CurrentToken().Type == TokenOperator) && p.CurrentToken().Value != ")" {
+				newExpr, err := p.AssignmentExpression(expr)
+				if err != nil {
+					return nil, err
+				}
+				expr = newExpr
+			}
+
 			if p.CurrentToken().Type != TokenSymbol || p.CurrentToken().Value != ")" {
 				return nil, fmt.Errorf("expected ')', got %v", p.CurrentToken().Value)
 			}
@@ -1229,7 +1298,14 @@ func (p *Parser) PrimaryExpression() (*Node, error) {
 		p.Advance()
 		node.Children = append(node.Children, p.parseStaticAccess(node))
 		return node, nil
-
+	case TokenCallback:
+		node = &Node{Type: NodeCallback, Value: token.Value}
+		p.Advance()
+	case TokenArrayElement:
+		node = &Node{
+			Type:  NodeArrayElement,
+			Value: token.Value,
+		}
 	default:
 		return nil, fmt.Errorf("unexpected token type in primary expression: %v", token.Type)
 	}
@@ -1478,7 +1554,7 @@ func (p *Parser) parseFunctionCall(callee *Node) (*Node, error) {
 		p.Advance() // consume ?
 
 		// Parse true expression
-		trueExpr, err := p.AssignmentExpression()
+		trueExpr, err := p.AssignmentExpression(nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1489,7 +1565,7 @@ func (p *Parser) parseFunctionCall(callee *Node) (*Node, error) {
 		p.Advance() // consume :
 
 		// Parse false expression
-		falseExpr, err := p.AssignmentExpression()
+		falseExpr, err := p.AssignmentExpression(nil)
 		if err != nil {
 			return nil, err
 		}
@@ -2018,6 +2094,11 @@ func (p *Parser) ParseMethodDeclaration(visibility string, isStatic bool, classN
 	}
 
 	methodName := p.CurrentToken().Value
+
+	//Debug
+	if methodName == "getHtmlDomArray" {
+		fmt.Println("here")
+	}
 	methodNode.Value = methodName
 	p.Advance()
 
@@ -2338,6 +2419,10 @@ func (p *Parser) ParseSwitchStatement() (*Node, error) {
 			}
 			caseNode.Children = append(caseNode.Children, caseExpr)
 
+			//Debug
+			if caseExpr.Value == "'*U'" {
+				fmt.Println("here")
+			}
 			// Expect colon
 			if err := p.expect(TokenSymbol, ":"); err != nil {
 				return nil, err
@@ -2393,11 +2478,19 @@ func (p *Parser) ParseSwitchStatement() (*Node, error) {
 			}
 
 			if p.CurrentToken().Value == "case" || p.CurrentToken().Value == "default" || p.CurrentToken().Value == "}" {
+				if p.CurrentToken().Value == "}" && len(bodyNode.Children) > 0 {
+					// Consume the case block's closing brace
+					p.Advance()
+					break
+				}
+
+				// Only handle switch closing if we're actually at the switch's end
 				if caseNode.Meta["default"] == true && p.CurrentToken().Value == "}" {
 					bodyNode.Children = append(bodyNode.Children, &Node{
 						Type:  NodeSymbol,
 						Value: "}",
 					})
+					// Now consume the switch's closing brace
 					err := p.expect(TokenSymbol, "}")
 					if err != nil {
 						return nil, err
@@ -2948,7 +3041,7 @@ func (p *Parser) parsePropertyOrMethodAccess(target *Node) *Node {
 // Helper method for parsing static access
 func (p *Parser) parseStaticAccess(target *Node) *Node {
 	token := p.CurrentToken()
-	if token.Type != TokenFunctionCall && token.Type != TokenVariableCall && token.Type != TokenVariable {
+	if token.Type != TokenFunctionCall && token.Type != TokenVariableCall && token.Type != TokenVariable && token.Type != TokenVariableDeclaration {
 		return target // Error case, should handle more gracefully
 	}
 	if token.Value == "cleaned_ids" {

@@ -17334,7 +17334,7 @@ class TCPDF {
 		$this->newline = true;
 		$newline = true;
 		$startlinepage = $this->page;
-		$minstartliney = $this->y;
+		$minstartliney = $this->y;fsaf
 		$maxbottomliney = 0;
 		$startlinex = $this->x;
 		$startliney = $this->y;
@@ -24785,7 +24785,7 @@ class TCPDF {
 
         return TCPDF_STATIC::file_exists($file);
     }
-
+    
 } // END OF TCPDF CLASS
 
 //============================================================+

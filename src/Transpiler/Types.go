@@ -103,7 +103,7 @@ const (
 	NodeFor
 	NodeForeach
 	NodeWhile
-	NodeDoWhile
+	NodeDoWhileStatement
 	NodeSwitch
 	NodeCase
 	NodeDefault
@@ -115,6 +115,7 @@ const (
 	NodePropertyAccess
 	NodeStaticClass
 	NodeScopeResolution
+	NodeCallback
 	NodeLogicalAnd
 	NodeLogicalOr
 )
@@ -157,6 +158,7 @@ const (
 	TokenVariadic   // For
 	TokenObjectCall // variadic parameters (...$args)
 	TokenNew
+	TokenCallback
 	// Function-related tokens
 	TokenFunctionDeclaration // For function declarations
 	TokenFunctionName        // For function names
@@ -267,6 +269,7 @@ var Keywords = map[string]TokenType{
 	"break":     TokenKeyword,
 	"continue":  TokenKeyword,
 	"while":     TokenKeyword,
+	"do":        TokenKeyword,
 	"for":       TokenKeyword,
 	"foreach":   TokenKeyword,
 	"function":  TokenFunctionDeclaration,
@@ -283,6 +286,7 @@ var Keywords = map[string]TokenType{
 	"namespace": TokenNamespace,
 	"use":       TokenUse,
 	"as":        TokenKeyword,
+	"AS":        TokenKeyword,
 	"try":       TokenKeyword,
 	"catch":     TokenKeyword,
 	"finally":   TokenKeyword,
@@ -331,6 +335,7 @@ var symbols = map[string]TokenType{
 	"|":          TokenOperator,
 	"AND":        TokenOperator,
 	"OR":         TokenOperator,
+	"XOR":        TokenOperator,
 	"||":         TokenOperator,
 	"!":          TokenOperator,
 	".":          TokenOperator,
