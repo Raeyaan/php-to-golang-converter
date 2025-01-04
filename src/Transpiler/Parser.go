@@ -1659,6 +1659,7 @@ func (p *Parser) ParseFunctionParameter(docParamTypes map[string]string) (*Node,
 		Children: make([]*Node, 0),
 		Meta:     make(map[string]interface{}),
 	}
+	typeDeclared := false
 
 	// Check for type hint
 	if p.CurrentToken().Type == TokenTypeHint {
@@ -1667,6 +1668,7 @@ func (p *Parser) ParseFunctionParameter(docParamTypes map[string]string) (*Node,
 			Value: p.CurrentToken().Value,
 		}
 		node.Children = append(node.Children, typeNode)
+		typeDeclared = true
 		p.Advance()
 	}
 
@@ -1677,10 +1679,16 @@ func (p *Parser) ParseFunctionParameter(docParamTypes map[string]string) (*Node,
 
 	// Check for parameter type hint
 	node.Value = p.CurrentToken().Value
-	if paramType, ok := docParamTypes[node.Value]; ok {
+	if paramType, ok := docParamTypes[node.Value]; ok && !typeDeclared {
 		node.Children = append(node.Children, &Node{
 			Type:  NodeTypeHint,
 			Value: paramType,
+		})
+
+	} else if !typeDeclared {
+		node.Children = append(node.Children, &Node{
+			Type:  NodeTypeHint,
+			Value: "any",
 		})
 	}
 	p.Advance()
@@ -2068,7 +2076,7 @@ func (p *Parser) ParseMethodDeclaration(visibility string, isStatic bool, classN
 			"static":     isStatic,
 		},
 	}
-
+	var returnType string
 	var paramTypes = make(map[string]string)
 	length := len((classNode).Children)
 	if length > 0 && (classNode).Children[length-1].Type == NodePHPDoc {
@@ -2077,7 +2085,12 @@ func (p *Parser) ParseMethodDeclaration(visibility string, isStatic bool, classN
 			for _, child := range docComment.Children {
 				if child.Value == "param" {
 					paramTypes[child.Meta["name"].(string)] = child.Meta["type"].(string)
+				} else if child.Value == "return" {
+					if child.Meta["type"] != nil {
+						returnType = child.Meta["type"].(string)
+					}
 				}
+
 			}
 
 		}
@@ -2121,6 +2134,10 @@ func (p *Parser) ParseMethodDeclaration(visibility string, isStatic bool, classN
 		}
 		methodNode.Meta["returnType"] = p.CurrentToken().Value
 		p.Advance()
+	} else if returnType != "" {
+		methodNode.Meta["returnType"] = returnType
+	} else {
+		methodNode.Meta["returnType"] = "any"
 	}
 
 	// Parse method body
@@ -2822,7 +2839,7 @@ func (p *Parser) ParsePHPDocReturnTag(content string) map[string]interface{} {
 
 	// Parse type
 	typeNode := p.ParsePHPDocType(parts[0])
-	meta["type"] = typeNode
+	meta["type"] = typeNode.Value
 
 	// Parse description
 	if len(parts) > 1 {
