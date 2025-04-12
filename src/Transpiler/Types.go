@@ -164,13 +164,16 @@ const (
 	TokenFunctionName        // For function names
 	TokenFunctionCall        // For function calls
 	TokenParameter           // For function parameters
-	TokenParameterInit       // For parameter initialization
-	TokenInstanceCall        // For -> method calls
+	TokenParameterInit
+	TokenDefaultParameter // For default parameters
+	// For parameter initialization
+	TokenInstanceCall // For -> method calls
 	TokenIdentifier
 
 	// Variable-related tokens
 	TokenVariableDeclaration // For variable declarations
-	TokenVariableCall        // For variable usage
+	TokenPropertyDeclaration
+	TokenVariableCall // For variable usage
 
 	// Array-related tokens
 	TokenArrayElement // For array elements
@@ -228,6 +231,7 @@ type Token struct {
 	Type     TokenType
 	Value    string
 	Position Position
+	Meta     map[string]interface{}
 }
 
 // Position represents the position of a token in the source code

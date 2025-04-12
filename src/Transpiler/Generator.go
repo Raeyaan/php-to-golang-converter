@@ -21,6 +21,10 @@ type Generator struct {
 	currentMethod string
 	// Track generated struct fields to avoid duplicates
 	generatedFields map[string]bool
+	// Track property names for property access
+	propertyNameSync map[string]string
+	// Track method names for method calls
+	methodNameSync map[string]string
 
 	// Track current receiver for method calls
 	currentReceiver string
@@ -30,14 +34,17 @@ type Generator struct {
 
 	// Track variables declared in the method scope
 	declaredVariables map[string]bool
+
+	rootNode *Node
 }
 
 // NewGenerator creates a new code generator
 func NewGenerator() *Generator {
 	return &Generator{
-		indentLevel:     0,
-		generatedFields: make(map[string]bool),
-		currentReceiver: "t",
+		indentLevel:      0,
+		generatedFields:  make(map[string]bool),
+		propertyNameSync: make(map[string]string),
+		currentReceiver:  "t",
 	}
 }
 
@@ -54,7 +61,25 @@ func (g *Generator) generateBinaryExpression(node *Node) string {
 
 	left := g.GenerateGoCode(node.Children[0])
 	right := g.GenerateGoCode(node.Children[1])
+	switch node.Value {
+	case "AND", "and", "OR", "or", "&&", "||":
 
+		if node.Children[0].Value == "preg_match" || node.Children[1].Value == "preg_match" {
+			if node.Children[0].Value == "preg_match" {
+				left = fmt.Sprintf("%s == 1", left)
+			} else {
+				right = fmt.Sprintf("%s == 1", right)
+			}
+		} else if (node.Children[0].Type == NodeUnaryExpression && node.Children[0].Value == "!") || (node.Children[1].Type == NodeUnaryExpression && node.Children[1].Value == "!") {
+			if len(node.Children[0].Children) > 0 && node.Children[0].Children[0].Value == "preg_match" {
+				left = fmt.Sprintf("%s == 0", left)
+			} else if len(node.Children[1].Children) > 0 && node.Children[1].Children[0].Value == "preg_match" {
+				right = fmt.Sprintf("%s == 0", right)
+			}
+		}
+	default:
+		// Handle other binary operations
+	}
 	// Handle special cases
 	switch node.Value {
 	case "===":
@@ -69,9 +94,10 @@ func (g *Generator) generateBinaryExpression(node *Node) string {
 		return fmt.Sprintf("%s || %s", left, right)
 	case "XOR", "xor":
 		return fmt.Sprintf("%s != %s", left, right)
+	default:
+		return fmt.Sprintf("%s %s %s", left, node.Value, right)
 	}
 
-	return fmt.Sprintf("%s %s %s", left, node.Value, right)
 }
 func (g *Generator) generateAssignment(node *Node) string {
 	if len(node.Children) != 2 {
@@ -86,9 +112,14 @@ func (g *Generator) generateAssignment(node *Node) string {
 	case ".=":
 		return fmt.Sprintf("%s += %s", left, right) // String concatenation
 	case "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=":
+		if isInitialization, ok := node.Children[0].Meta["isInitialization"].(bool); ok && node.Value == "=" && isInitialization {
+			return fmt.Sprintf("%s := %s", left, right)
+		} else if _, ok := node.Children[0].Meta["appendArray"]; ok {
+			return fmt.Sprintf("%s = append(%s, %s...)", left, left, right)
+		}
 		return fmt.Sprintf("%s %s %s", left, node.Value, right)
 	default:
-		return fmt.Sprintf("%s = %s", left, right)
+		return fmt.Sprintf("%s %s %s", left, node.Value, right)
 	}
 }
 
@@ -146,47 +177,42 @@ func (g *Generator) generatePropertyAccess(node *Node) string {
 func (g *Generator) generateArrayInitialization(node *Node) string {
 	var builder strings.Builder
 
-	// Determine if associative array
+	// Determine if array is associative by checking first element
 	isAssociative := false
-	for _, child := range node.Children {
-		if child.Type == NodeArrayElement && len(child.Children) > 0 {
-			if child.Children[0].Type == NodeArrayKey {
-				isAssociative = true
-				break
-			}
+	if len(node.Children) > 0 {
+		firstElement := node.Children[0]
+		if _, ok := firstElement.Children[0].Meta["isKey"]; ok { // Has both key and value
+			isAssociative = true
 		}
 	}
 
+	// Start array/map declaration
 	if isAssociative {
-		// Generate map
-		builder.WriteString("map[string]interface{}{\n")
-		g.indentLevel++
-
-		for _, child := range node.Children {
-			if child.Type == NodeArrayElement && len(child.Children) == 2 {
-				key := child.Children[0].Value
-				value := g.GenerateGoCode(child.Children[1])
-				builder.WriteString(fmt.Sprintf("%s%s: %s,\n", g.indent(), key, value))
-			}
-		}
-
-		g.indentLevel--
-		builder.WriteString(g.indent() + "}")
+		builder.WriteString(node.Meta["type"].(string) + "{\n")
 	} else {
-		// Generate slice
-		builder.WriteString("[]interface{}{\n")
-		g.indentLevel++
-
-		for _, child := range node.Children {
-			if child.Type == NodeArrayElement {
-				value := g.GenerateGoCode(child.Children[0])
-				builder.WriteString(fmt.Sprintf("%s%s,\n", g.indent(), value))
-			}
-		}
-
-		g.indentLevel--
-		builder.WriteString(g.indent() + "}")
+		builder.WriteString(node.Meta["type"].(string) + "{\n")
 	}
+
+	g.indentLevel++
+
+	// Generate elements
+	for _, element := range node.Children {
+		builder.WriteString(g.indent())
+
+		if len(element.Children) > 1 { // Associative element
+			// Generate key
+			key := g.GenerateGoCode(element.Children[0])
+			// Generate value
+			value := g.GenerateGoCode(element.Children[1])
+			builder.WriteString(fmt.Sprintf("%s: %s,\n", key, value))
+		} else if len(element.Children) == 1 { // Non-associative element
+			value := g.GenerateGoCode(element.Children[0])
+			builder.WriteString(fmt.Sprintf("%s,\n", value))
+		}
+	}
+
+	g.indentLevel--
+	builder.WriteString(g.indent() + "}")
 
 	return builder.String()
 }
@@ -255,17 +281,24 @@ func (g *Generator) generateVariable(node *Node) string {
 	// Handle array access if present
 	if arrayAccess, ok := node.Meta["isArrayAccess"]; ok && arrayAccess.(bool) {
 
-		arrayParts := make([]string, 0)
+		args := make([]string, 0)
 		for _, child := range node.Children {
-			if child.Type == NodeArrayAccess {
-				arrayParts = append(arrayParts, g.generateArrayAccess(child))
+			if child.Type == NodeBinaryExpression || child.Type == NodeAssignmentExpression || child.Type == NodeUnaryExpression {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			} else if child.Type != NodePointerReceiverReference && len(child.Children) == 0 {
+				args = append(args, "["+child.Value+"]")
+			} else if child.Type != NodePointerReceiverReference && len(child.Children) > 0 {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			} else if child.Type == NodePointerReceiverReference && child.Value != "this" {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
 			}
 		}
-		name = name + strings.Join(arrayParts, "")
+
+		return fmt.Sprintf("%s%s", node.Value, strings.Join(args, ""))
 	}
 
-	if node.Meta != nil {
-		if hasAssignment, ok := node.Meta["hasAssignment"].(bool); ok && hasAssignment {
+	/*if node.Meta != nil {
+		if isInitialization, ok := node.Meta["isInitialization"].(bool); ok && isInitialization {
 			if _, exists := g.declaredVariables[name]; exists {
 				name += DeclareOp
 			} else {
@@ -273,7 +306,7 @@ func (g *Generator) generateVariable(node *Node) string {
 				name += AssignOp
 			}
 		}
-	}
+	}*/
 
 	return name
 }
@@ -361,17 +394,19 @@ func convertPHPTypeToGo(phpType string) string {
 	case "string":
 		return "string"
 	case "int", "integer":
-		return "int"
+		return "float64"
 	case "float", "double", "real":
 		return "float64"
 	case "bool", "boolean":
 		return "bool"
 	case "array":
-		return "[]interface{}"
+		return "interface{}"
 	case "object":
 		return "interface{}"
 	case "mixed":
 		return "interface{}"
+	case "[]mixed":
+		return "map[string]interface{}"
 	case "void":
 		return ""
 	case "callable", "closure":
@@ -400,17 +435,19 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 	g.markNodeAsProcessing(node)
 	defer g.unmarkNodeAsProcessing(node)
 	// Handle metadata for method calls and property access
-	if meta := node.Meta; meta != nil {
+	/*if meta := node.Meta; meta != nil {
 		if isMethod, ok := meta["isMethod"].(bool); ok && isMethod {
 			node.Type = NodeMethodCall
 		}
 		if isProperty, ok := meta["isProperty"].(bool); ok && isProperty {
 			node.Type = NodePropertyAccess
 		}
-	}
+	}*/
 
 	// Handle namespaces at the top level
 	if node.Type == NodeProgram {
+		g.methodNameSync = node.Meta["functions"].(map[string]string)
+		g.propertyNameSync = node.Meta["properties"].(map[string]string)
 		hasNamespace := false
 		for _, child := range node.Children {
 			if child.Type == NodeNamespace {
@@ -433,6 +470,9 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 				builder.WriteString("\n")
 			}
 		}
+		builder.WriteString("func ternary(cond bool, a, b any) any {\n\tif cond { return a }; return b\n}\n")
+		builder.WriteString("\tfunc Json_encode(data interface{}) string {\n\tjsons, err := json.Marshal(data)\n\t if err != nil {\n\treturn nil \n\t} \n\treturn string(jsons)\n}")
+		return builder.String()
 	}
 
 	switch node.Type {
@@ -443,12 +483,14 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 
 	case NodeFunctionDeclaration:
 		return g.generateFunctionDeclaration(node)
+	case NodePHP:
+		return ""
 
 	case NodeClassDeclaration:
 		g.currentClass = node.Value
 		return g.generateClassDeclaration(node)
 
-	case NodePropertyDecl:
+	case NodePropertyDeclaration:
 		return g.generatePropertyDeclaration(node)
 
 	case NodeMethodDeclaration:
@@ -479,6 +521,8 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 
 	case NodeForeachStatement:
 		return g.generateForeachStatement(node)
+	case NodeForStatement:
+		return g.generateForStatement(node)
 
 	case NodeTryCatch:
 		return g.generateTryCatchBlock(node)
@@ -509,12 +553,14 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 
 	case NodeBinaryExpression:
 		return g.generateBinaryExpression(node)
+	case NodeUnaryExpression:
+		return g.generateUnaryExpression(node)
 
 	case NodeArrayAccess:
 		return g.generateArrayAccess(node)
 	case NodePointerReceiverReference:
 		return g.generatePointerReceiver(node)
-	case NodeAssignment:
+	case NodeAssignmentExpression:
 		return g.generateAssignment(node)
 
 	case NodeLiteral, NodeInt, NodeNumber:
@@ -525,6 +571,12 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 
 	case NodeContinue:
 		return "continue"
+	case NodeStaticClass:
+		return g.generateStaticClass(node)
+	case NodeTernary:
+		return g.generateTernary(node)
+	case NodeReturnStatement:
+		return g.generateReturn(node)
 
 	default:
 		// For other nodes, process children
@@ -556,7 +608,7 @@ func (g *Generator) generateClassDeclaration(node *Node) string {
 
 	// Generate struct fields from properties
 	for _, child := range node.Children {
-		if child.Type == NodePropertyDecl {
+		if child.Type == NodePropertyDeclaration {
 			builder.WriteString(g.GenerateGoCode(child))
 		}
 	}
@@ -579,22 +631,20 @@ func (g *Generator) generateClassDeclaration(node *Node) string {
 func (g *Generator) generatePropertyDeclaration(node *Node) string {
 	var builder strings.Builder
 
-	if len(node.Children) == 0 {
+	/*if len(node.Children) == 0 {
 		return "" // Skip invalid property declarations
-	}
+	}*/
 
 	// Get property name safely
-	var name string
-	if node.Children[0].Type == NodeVariable {
+	var name = node.Value
+	if name == "allowLocalFiles" {
+		fmt.Println("here")
+	}
+	/*if node.Children[0].Type == NodeVariable {
 		name = node.Children[0].Value
 	} else {
 		return "" // Invalid property structure
-	}
-
-	if g.generatedFields[name] {
-		return "" // Skip duplicate fields
-	}
-	g.generatedFields[name] = true
+	}*/
 
 	// Get visibility safely
 	visibility := "public" // default visibility
@@ -610,12 +660,23 @@ func (g *Generator) generatePropertyDeclaration(node *Node) string {
 		name = strings.ToUpper(name[0:1]) + name[1:] // Public -> uppercase
 	}
 
+	// Check for duplicate fields
+	if g.generatedFields[name] {
+		return "" // Skip duplicate fields
+	} else {
+		g.generatedFields[name] = true
+	}
 	// Get type information
 	var goType string
-	if len(node.Children) > 1 && node.Children[1].Type == NodeTypeHint {
-		goType = convertPHPTypeToGo(node.Children[1].Value)
+	if t, exists := node.Meta["type"].(string); exists {
+		goType = convertPHPTypeToGo(t)
+	} else if len(node.Children) > 0 && node.Children[0].Type == NodeTypeHint {
+		goType = node.Children[0].Value
+	} else if len(node.Children) > 1 && node.Children[1].Type == NodeTypeHint {
+		goType = node.Children[1].Value
 	} else {
-		goType = "interface{}" // Default to interface{} if no type hint
+		// Default to interface{} if no type hint
+		goType = "interface{}"
 	}
 
 	// Generate field with tags
@@ -640,6 +701,10 @@ func (g *Generator) generateParameters(node *Node) string {
 			// Get parameter type
 			if len(param.Children) > 0 && param.Children[0].Type == NodeTypeHint {
 				paramType = convertPHPTypeToGo(param.Children[0].Value)
+				if paramName == "unit" {
+					fmt.Printf("Parameter: %s, Type: %s\n",
+						paramName, paramType)
+				}
 			} else {
 				paramType = "interface{}"
 			}
@@ -691,7 +756,7 @@ func (g *Generator) generateMethodDeclaration(node *Node) string {
 	}
 
 	// Add return type if specified
-	returnType := "error" // default return type
+	returnType := "" // default return type
 	if node.Meta != nil {
 		if rt, ok := node.Meta["returnType"]; ok && rt != nil {
 			if rtStr, ok := rt.(string); ok {
@@ -853,10 +918,34 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 			return ""
 		}
 		pattern := args[0]
-		subject := args[1]
-		pattern = strings.TrimPrefix(pattern, "/")
-		pattern = strings.TrimSuffix(pattern, "/")
-		return fmt.Sprintf("regexp.MatchString(%s, %s)", pattern, subject)
+		if node.Children[0].Type == NodeString {
+			// Convert PHP regex to Go syntax
+			pattern = sanitizePhpRegex(pattern)
+
+			// For AST nodes that need literal representation
+			node.Children[0].Value = pattern
+		}
+		Input := args[1]
+		//pattern = strings.TrimPrefix(pattern, "/")
+		//pattern = strings.TrimSuffix(pattern, "/")
+		if len(args) == 2 {
+			return fmt.Sprintf("PregMatch(&ParamsPregMatch{Pattern: %s, Input: %s})", pattern, Input)
+		}
+		if len(args) == 3 {
+			matches := args[2]
+			return fmt.Sprintf("PregMatch(&ParamsPregMatch{Pattern: %s, Input: %s, Matches: &%s})", pattern, Input, matches)
+		}
+		if len(args) == 4 {
+			matches := args[2]
+			flags := args[3]
+			return fmt.Sprintf("PregMatch(&ParamsPregMatch{Pattern: %s, Input: %s, Matches: &%s, Flags: %s})", pattern, Input, matches, flags)
+		}
+		if len(args) == 5 {
+			matches := args[2]
+			flags := args[3]
+			offset := args[4]
+			return fmt.Sprintf("PregMatch(&ParamsPregMatch{Pattern: %s, Input: %s, Matches: &%s, Flags: %s, Offset: %s})", pattern, Input, matches, flags, offset)
+		}
 	case "sprintf":
 		if len(args) < 1 {
 			return ""
@@ -895,9 +984,73 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 			return fmt.Sprintf("%s[%s:]", args[0], args[1])
 		}
 		return fmt.Sprintf("%s[%s:%s]", args[0], args[1], args[2])
+	case "substr":
+		if len(args) < 2 {
+			return ""
+		}
+		if len(args) == 2 {
+			return fmt.Sprintf("Substr(&ParamsSubstr{s: %s, start: %s})", args[0], args[1])
+		}
+		return fmt.Sprintf("Substr(&ParamsSubstr{s: %s, start: %s, length: %s})", args[0], args[1], args[2])
+	case "preg_split":
+		if len(args) < 2 {
+			return "! Missing arguments for 'preg_split' "
+		}
+		if len(args) == 2 {
+			return fmt.Sprintf("Preg_split(&ParamsPregSplit{pattern: phpRegexToGo(%s), input: %s.(string)})", args[0], args[1])
+		}
+		if len(args) == 3 {
+			return fmt.Sprintf("Preg_split(&ParamsPregSplit{pattern: phpRegexToGo(%s), input: %s.(string), limit: %s})", args[0], args[1], args[2])
+		}
+		if len(args) == 4 {
+			return fmt.Sprintf("Preg_split(&ParamsPregSplit{pattern: phpRegexToGo(%s), input: %s.(string), limit: %s, flags: %s})", args[0], args[1], args[2], args[3])
+		}
+	case "explode":
+		if len(args) < 1 {
+			return ""
+		}
+		return fmt.Sprintf("strings.Split(%s, %s)", args[0], args[1])
+	case "strpos":
+		if len(args) < 2 {
+			return ""
+		}
+		return fmt.Sprintf("strings.Index(%s, %s)", args[0], args[1])
+	case "time":
+		return "time.Now().Unix()"
+	case "empty":
+		if len(args) < 1 {
+			return ""
+		}
+		return fmt.Sprintf("Empty(%s)", args[0])
+	case "chr":
+		if len(args) < 1 {
+			return ""
+		}
+		return fmt.Sprintf("Chr(%s)", args[0])
+	case "is_array":
+		if len(args) < 1 {
+			return ""
+		}
+		return fmt.Sprintf("IsArray(%s)", args[0])
+	case "intval":
+		if len(args) < 1 {
+			return ""
+		}
+		return fmt.Sprintf("IntVal(%s)", args[0])
+	case "floatval":
+		if len(args) < 1 {
+			return ""
+		}
+		return fmt.Sprintf("FloatVal(%s)", args[0])
+	case "in_array":
+		if len(args) < 2 {
+			return ""
+		}
+		return fmt.Sprintf("slices.Contains(%s, %s)", args[1], args[0])
 	default:
 		return fmt.Sprintf("%s(%s)", node.Value, strings.Join(args, ", "))
 	}
+	return fmt.Sprintf("%s(%s)", node.Value, strings.Join(args, ", "))
 }
 
 // generateIfStatement converts PHP if statements to Go
@@ -913,7 +1066,15 @@ func (g *Generator) generateIfStatement(node *Node) string {
 		if len(conditionNode.Children) > 0 {
 			// The actual condition is the first child of the condition node
 			condition := g.GenerateGoCode(conditionNode.Children[0])
-			builder.WriteString(condition)
+			if conditionNode.Children[0].Value == "preg_match" || (conditionNode.Children[0].Value == "!" && conditionNode.Children[0].Children[0].Value == "preg_match") {
+				if conditionNode.Children[0].Value == "preg_match" {
+					builder.WriteString(condition + "== 1")
+				} else {
+					builder.WriteString(condition + "== 0")
+				}
+			} else {
+				builder.WriteString(condition)
+			}
 		}
 	}
 
@@ -1027,7 +1188,7 @@ func (g *Generator) generateFunctionDeclaration(node *Node) string {
 	// Capitalize first letter for export if it's a public function
 	if node.Meta != nil {
 		if visibility, ok := node.Meta["visibility"].(string); ok && visibility == "public" {
-			functionName = strings.Title(functionName)
+			functionName = strings.ToTitle(functionName)
 		}
 	} else {
 		// Default to public/exported if no visibility specified
@@ -1095,12 +1256,12 @@ func (g *Generator) generateForeachStatement(node *Node) string {
 	iterExpr := g.GenerateGoCode(node.Children[0])
 
 	// Handle key and value variables
-	if len(node.Children) >= 3 {
+	if len(node.Children) > 3 {
 		// Has both key and value
 		key := strings.TrimPrefix(node.Children[1].Value, "$")
 		val := strings.TrimPrefix(node.Children[2].Value, "$")
 		builder.WriteString(fmt.Sprintf("%s, %s := range %s", key, val, iterExpr))
-	} else {
+	} else if len(node.Children) == 3 {
 		// Has only value
 		val := strings.TrimPrefix(node.Children[1].Value, "$")
 		builder.WriteString(fmt.Sprintf("_, %s := range %s", val, iterExpr))
@@ -1197,15 +1358,41 @@ func (g *Generator) generatePointerReceiver(node *Node) string {
 	if node.Value == "this" {
 		return g.currentReceiver // Will be "t" or the appropriate receiver name
 	}
+	/*if node.Value == "setPageOrientation" {
+		return "t"
 
-	if _, isProperty := node.Meta["isProperty"]; isProperty {
+	}*/
+
+	if _, ok := node.Meta["isProperty"]; ok {
 		// Handle property access
 		if len(node.Children) == 0 {
-			return g.currentReceiver + "." + node.Value
+			return g.currentReceiver + "." + g.propertyNameSync[node.Value]
 		} else if node.Children[0] != nil {
 			receiver := g.GenerateGoCode(node.Children[0])
-			return receiver + "." + node.Value
+			return receiver + "." + g.propertyNameSync[node.Value]
 		}
+	}
+
+	if _, isArrayAccess := node.Meta["isArrayAccess"]; isArrayAccess {
+		// Handle property access
+		if len(node.Children) == 0 {
+			return g.currentReceiver + "." + g.propertyNameSync[node.Value]
+		}
+		receiver := g.currentReceiver
+		args := make([]string, 0)
+		for _, child := range node.Children {
+			if child.Type == NodeBinaryExpression || child.Type == NodeAssignmentExpression || child.Type == NodeUnaryExpression {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			} else if child.Type != NodePointerReceiverReference && len(child.Children) == 0 {
+				args = append(args, "["+child.Value+"]")
+			} else if child.Type != NodePointerReceiverReference && len(child.Children) > 0 {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			} else if child.Type == NodePointerReceiverReference && child.Value != "this" {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			}
+		}
+		//fmt.Println(g.propertyNameSync["CurOrientation"])
+		return fmt.Sprintf("%s.%s%s", receiver, g.propertyNameSync[node.Value], strings.Join(args, ""))
 	}
 
 	if _, isMethod := node.Meta["isMethod"]; isMethod {
@@ -1223,7 +1410,7 @@ func (g *Generator) generatePointerReceiver(node *Node) string {
 			}
 		}
 
-		return fmt.Sprintf("%s.%s(%s)", receiver, node.Value, strings.Join(args, ", "))
+		return fmt.Sprintf("%s.%s(%s)", receiver, g.methodNameSync[node.Value], strings.Join(args, ", "))
 	}
 
 	return node.Value
@@ -1321,4 +1508,178 @@ func (g *Generator) unmarkNodeAsProcessing(node *Node) {
 	if g.processingNodes != nil {
 		delete(g.processingNodes, node)
 	}
+}
+
+func (g *Generator) generateStaticClass(classNode *Node) string {
+	if len(classNode.Children) == 0 {
+		return ""
+	}
+
+	node := classNode.Children[1]
+	if strings.HasPrefix(node.Value, "$") {
+		node.Value = strings.TrimPrefix(node.Value, "$")
+	}
+	switch node.Type {
+	case NodeStaticArrayAccess:
+		// Handle property access
+		if len(node.Children) == 0 {
+			return node.Value
+		}
+		args := make([]string, 0)
+		for _, child := range node.Children {
+			if child.Type == NodeBinaryExpression || child.Type == NodeAssignmentExpression || child.Type == NodeUnaryExpression {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			} else if child.Type != NodePointerReceiverReference {
+				args = append(args, "["+child.Value+"]")
+			} else if child.Type == NodePointerReceiverReference && child.Value != "this" {
+				args = append(args, "["+g.GenerateGoCode(child)+"]")
+			}
+		}
+
+		return fmt.Sprintf("%s%s", node.Value, strings.Join(args, ""))
+
+	case NodeStaticPropertyAccess:
+		// Handle property access
+		if len(node.Children) == 0 {
+			return node.Value
+		} else if node.Children[0] != nil {
+			arg := g.GenerateGoCode(node.Children[0])
+			return node.Value + "." + arg
+		}
+	case NodeStaticMethodCall:
+		// Handle method call
+		// Build arguments
+		args := make([]string, 0)
+		for i := 0; i < len(node.Children); i++ {
+			if node.Children[i] != nil {
+				args = append(args, g.GenerateGoCode(node.Children[i]))
+			}
+		}
+
+		return fmt.Sprintf("%s(%s)", node.Value, strings.Join(args, ", "))
+	default:
+		return node.Value
+	}
+
+	return node.Value
+}
+
+func (g *Generator) generateTernary(node *Node) string {
+	if len(node.Children) < 2 {
+		return ""
+	}
+
+	condition := g.GenerateGoCode(node.Children[0])
+	trueExpr := g.GenerateGoCode(node.Children[1])
+	falseExpr := g.GenerateGoCode(node.Children[2])
+
+	return fmt.Sprintf("ternary(%s,%s,%s)", condition, trueExpr, falseExpr)
+}
+
+func (g *Generator) generateUnaryExpression(node *Node) string {
+	if len(node.Children) < 1 {
+		return ""
+	}
+	switch node.Value {
+	case "++", "--":
+		return g.GenerateGoCode(node.Children[0]) + node.Value
+	case "int", "float", "string", "array", "object", "bool":
+		operator := node.Value
+		if operator == "int" || operator == "float" {
+			operator = "float64"
+		}
+		expr := g.GenerateGoCode(node.Children[0])
+		return operator + "(" + expr + ")"
+	default:
+		operator := node.Value
+		expr := g.GenerateGoCode(node.Children[0])
+		return operator + expr
+	}
+}
+
+func (g *Generator) generateForStatement(node *Node) string {
+	var builder strings.Builder
+
+	// Check if we have all required parts
+	if len(node.Children) < 4 {
+		return "erroneous for statement\n"
+	}
+	builder.WriteString("for ")
+
+	// Generate condition
+	if len(node.Children) > 0 {
+		builder.WriteString(g.GenerateGoCode(node.Children[0]))
+		builder.WriteString(";")
+		builder.WriteString(g.GenerateGoCode(node.Children[1]))
+		builder.WriteString(";")
+		if node.Children[2].Value == "++" || node.Children[2].Value == "--" {
+			builder.WriteString(g.GenerateGoCode(node.Children[2].Children[0]) + node.Children[2].Value)
+		} else {
+			builder.WriteString(g.GenerateGoCode(node.Children[2]))
+		}
+		builder.WriteString(" {\n")
+	}
+
+	// Generate body
+	if len(node.Children) > 1 {
+		g.indentLevel++
+		builder.WriteString(g.GenerateGoCode(node.Children[3]))
+		g.indentLevel--
+		builder.WriteString(g.indent() + "}")
+	}
+
+	return builder.String()
+}
+
+func (g *Generator) generateReturn(node *Node) string {
+	if len(node.Children) == 0 {
+		return "return"
+	}
+
+	// Generate return value(s)
+	returnValues := make([]string, 0)
+	for _, child := range node.Children {
+		returnValues = append(returnValues, g.GenerateGoCode(child))
+	}
+
+	return fmt.Sprintf("return %s", strings.Join(returnValues, ", "))
+}
+
+func ternary(cond bool, a, b any) any {
+	if cond {
+		return a
+	}
+	return b
+}
+func sanitizePhpRegex(pattern string) string {
+	// Step 1: Remove wrapping quotes if present
+	if len(pattern) >= 2 && (pattern[0] == '"' || pattern[0] == '\'') {
+		pattern = pattern[1 : len(pattern)-1]
+	}
+
+	// Step 2: Convert PHP delimiters to Go raw strings
+	parts := strings.SplitN(pattern, string(pattern[0]), 3) // Split on first delimiter
+	if len(parts) < 3 {
+		return pattern // Return original if not a PHP-style regex
+	}
+
+	// parts[0] = empty (before first delimiter)
+	// parts[1] = actual pattern content
+	// parts[2] = modifiers (e.g., "i")
+
+	// Step 3: Convert PHP modifiers to Go flags
+	var goFlags strings.Builder
+	for _, mod := range parts[2] {
+		switch mod {
+		case 'i':
+			goFlags.WriteString("(?i)")
+		case 'm':
+			goFlags.WriteString("(?m)")
+		case 's':
+			goFlags.WriteString("(?s)")
+		}
+	}
+
+	// Step 4: Rebuild as Go-compatible raw string
+	return fmt.Sprintf("`%s%s`", goFlags.String(), parts[1])
 }

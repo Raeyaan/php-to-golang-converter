@@ -11,27 +11,46 @@ import (
 )
 
 type Lexer struct {
-	input                 string
-	position              Position
-	tokens                []Token
-	current               string
-	inString              bool
-	inComment             bool
-	inVariableDeclaration bool
-	inVariableCall        bool
-	invalidCombination    bool
-	debug                 int
-	multiLineComment      bool
-	inArrayAccess         bool
-	compoundSymbols       map[string]bool
-	typeCasts             map[string]bool
-	stringQuoteChar       rune
+	input    string
+	position Position
+	tokens   []Token
+	current  string
+	//arrayState              *ArrayState
+	inString                bool
+	inComment               bool
+	inVariableDeclaration   bool
+	inVariableCall          bool
+	invalidCombination      bool
+	multiLineComment        bool
+	inArrayAccess           bool
+	compoundSymbols         map[string]bool
+	typeCasts               map[string]bool
+	stringQuoteChar         rune
+	DefaultParamSymbolTable map[string]map[string]string
+	arrayDepth              int
 }
+
+/*type ArrayState struct {
+	arrayTypeDetection bool // Whether we've detected an array
+	InArray            bool // Whether we're currently inside an array
+	IsAssociative      bool // Whether current array is associative
+	IsKey              bool // Whether we're parsing a key
+	IsValue            bool // Whether we're parsing a value
+	functionDepth      int
+	arrayDepth         int
+	contextStack       []string // Current nesting level to separate function closing from array closing
+	ArrayTypes         []bool   // Stack tracking if each nested level is associative
+}*/
 
 func NewLexer(input string) *Lexer {
 	l := &Lexer{
-		input:    input,
-		position: Position{Line: 1, Column: 1},
+		input:                   input,
+		position:                Position{Line: 1, Column: 1},
+		DefaultParamSymbolTable: make(map[string]map[string]string),
+		/*arrayState: &ArrayState{
+			ArrayTypes:   make([]bool, 0),
+			contextStack: make([]string, 0),
+		},*/
 	}
 	l.initCompoundSymbols()
 	l.initTypeCasts()
@@ -55,6 +74,7 @@ func (l *Lexer) Tokenize(i int) ([]Token, error) {
 			l.addToken(l.determineType())
 		}
 	}
+	//fmt.Println(l.DefaultParamSymbolTable)
 
 	// Add EOF token
 	l.tokens = append(l.tokens, Token{Type: TokenEOF, Value: "", Position: l.position})
@@ -84,34 +104,44 @@ func (l *Lexer) processToken(i int) (int, error) {
 		return i, nil
 
 	case char == '<' && nextChar == '?' && l.checkPHPTag(i) && (!l.multiLineComment && !l.inComment && !l.inString):
+		if i != 0 && unicode.IsSpace(rune(l.input[i-1])) {
+			for j := 0; j < i; j++ {
+				if unicode.IsSpace(rune(l.input[j])) {
+					continue
+				} else {
+					return i, fmt.Errorf("unexpected token %s. PHP tag required ", l.current)
+				}
+
+			}
+		} else if i != 0 && !unicode.IsSpace(rune(l.input[i-1])) {
+			return i, fmt.Errorf("unexpected token %s. PHP tag required ", l.current)
+		}
+
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
 		l.current = "<?php"
 		l.addToken(TokenPHP)
 		i += 4
-	case char == '*' && nextChar == '/' && !l.inString && !l.inComment && l.multiLineComment:
-		l.multiLineComment = false
-		l.addToken(TokenMultilineComment)
-		l.current = ""
-
+	/*case char == '*' && nextChar == '/' && !l.inString && !l.inComment && l.multiLineComment:
+	l.multiLineComment = false
+	l.addToken(TokenMultilineComment)
+	l.current = ""
+	*/
 	case char == '/' && nextChar == '*' && !l.inString && !l.inComment:
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
-
 		// Reset current and mark comment start
 		l.current = ""
 		commentStart := i
 		i += 2 // Skip /*
-
 		// Check if PHPDoc
 		isPHPDoc := false
 		if i < len(l.input) && rune(l.input[i]) == '*' {
 			isPHPDoc = true
 			i++ // Skip the third *
 		}
-
 		// Find end of comment while preserving structure
 		foundEnd := false
 		for i < len(l.input) {
@@ -125,7 +155,6 @@ func (l *Lexer) processToken(i int) (int, error) {
 				foundEnd = true
 				break
 			}
-
 			// Track line numbers
 			if rune(l.input[i]) == '\n' {
 				l.position.Line++
@@ -135,12 +164,10 @@ func (l *Lexer) processToken(i int) (int, error) {
 			}
 			i++
 		}
-
 		// Error if comment not closed
 		if !foundEnd {
 			return i, fmt.Errorf("unclosed comment at line %d", l.position.Line)
 		}
-
 		// Add appropriate token
 		if isPHPDoc {
 			l.addToken(TokenMultilineComment)
@@ -157,17 +184,12 @@ func (l *Lexer) processToken(i int) (int, error) {
 		l.current = "//" // Start with the comment markers
 		i++              // Skip second slash
 
-	case l.multiLineComment:
-		l.current += string(char)
-
+		/*	case l.multiLineComment:
+			l.current += string(char)
+		*/
 	case l.inComment:
 		// Continue adding characters until we hit a newline
-		if char == '\n' {
-			l.addToken(TokenComment)
-			l.inComment = false
-		} else {
-			l.current += string(char)
-		}
+		l.current += string(char)
 
 	case l.inString:
 		escaped := false
@@ -191,7 +213,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 			}
 
 			// Check for closing quote
-			if char == l.stringQuoteChar && !escaped {
+			if char == l.stringQuoteChar {
 				l.current += string(char)
 				l.inString = false
 				l.addToken(TokenString)
@@ -204,19 +226,21 @@ func (l *Lexer) processToken(i int) (int, error) {
 		}
 
 	case char == '[' && !l.inString && !l.inComment && !l.multiLineComment:
-		if l.tokens[len(l.tokens)-1].Type == TokenVariable || l.tokens[len(l.tokens)-1].Type == TokenVariableCall || l.tokens[len(l.tokens)-1].Type == TokenVariableDeclaration || l.tokens[len(l.tokens)-1].Type == TokenArrayAccess || l.tokens[len(l.tokens)-1].Type == TokenInstanceCall || l.tokens[len(l.tokens)-1].Type == TokenObjectCall {
+		if l.tokens[len(l.tokens)-1].Type == TokenVariable || l.tokens[len(l.tokens)-1].Type == TokenVariableCall || l.tokens[len(l.tokens)-1].Type == TokenVariableDeclaration || l.tokens[len(l.tokens)-1].Type == TokenArrayAccess || l.tokens[len(l.tokens)-1].Type == TokenInstanceCall || l.tokens[len(l.tokens)-1].Type == TokenObjectCall || l.tokens[len(l.tokens)-1].Value == "]" {
 			if l.current != "" {
 				l.addToken(l.determineType())
 				l.current = ""
 			}
-			l.inArrayAccess = true
+			/*l.inArrayAccess = true
 			newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
 			if err != nil {
 				return i, err
 			}
 			l.tokens = append(l.tokens, arrayToken)
 			i = newIndex - 1
-			l.inArrayAccess = false
+			l.inArrayAccess = false*/
+			l.current = string(char)
+			l.addToken(TokenSymbol)
 		} else {
 			if l.current != "" {
 				l.addToken(l.determineType())
@@ -292,11 +316,16 @@ func (l *Lexer) processToken(i int) (int, error) {
 			l.addToken(TokenFunctionCall)
 			i--
 		} else if rune(l.input[i]) == ';' {
-			l.addToken(TokenVariableDeclaration)
-			i--
+			if l.tokens[len(l.tokens)-1].Type == TokenVisibility || l.tokens[len(l.tokens)-2].Type == TokenVisibility {
+				l.addToken(TokenPropertyDeclaration)
+				i--
+			} else {
+				l.addToken(TokenVariableDeclaration)
+				i--
+			}
 		} else if i < len(l.input) && rune(l.input[i]) == '=' {
 			if l.tokens[len(l.tokens)-1].Type == TokenVisibility || l.tokens[len(l.tokens)-2].Type == TokenVisibility {
-				l.addToken(TokenVariableDeclaration)
+				l.addToken(TokenPropertyDeclaration)
 				i--
 			} else {
 				l.addToken(TokenVariableCall)
@@ -362,23 +391,27 @@ func (l *Lexer) processToken(i int) (int, error) {
 			return i, nil
 		}
 		if l.current == "array" && string(char) == "(" {
+			/*if !l.arrayState.InArray {
+				l.arrayState.InArray = true
+			}*/
+
 			l.addToken(TokenArrayType)
 			l.current = string(char)
 			l.addToken(TokenSymbol)
 			l.current = ""
-			newIndex, err := l.tokenizeArrayElements(i + 1)
+			/*newIndex, err := l.tokenizeArrayElements(i + 1)
 			if err != nil {
 				return i, err
 			}
 			i = newIndex
-			i--
+			i--*/
 
 		} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
-
+			methodName := l.current
 			l.addToken(TokenFunctionName)
 			l.current = string(char)
 			l.addToken(TokenSymbol)
-			index, paramTokens, paramInit, err := l.tokenizeFunctionParameters(i + 1)
+			index, paramTokens, paramInit, err := l.tokenizeFunctionParameters(i+1, methodName)
 			if err != nil {
 				return i, err
 			}
@@ -598,7 +631,13 @@ func (l *Lexer) addToken(tokenType TokenType) {
 	if l.current == "" {
 		return
 	}
-
+	if l.current == "type" {
+		l.current = "_type"
+	}
+	/*if l.arrayState.InArray {
+		l.handleArray(tokenType)
+		return
+	}*/
 	token := Token{
 		Type:     tokenType,
 		Value:    l.current,
@@ -607,6 +646,35 @@ func (l *Lexer) addToken(tokenType TokenType) {
 	l.tokens = append(l.tokens, token)
 	l.current = ""
 }
+
+/*func (l *Lexer) handleArray(tokenType TokenType) {
+	if l.current == "(" && l.tokens[len(l.tokens)-1].Type == TokenArrayType {
+		l.arrayState.arrayDepth++
+		l.arrayState.contextStack = append(l.arrayState.contextStack, "array")
+		l.arrayState.arrayTypeDetection = true
+
+		token := Token{
+			Type:     tokenType,
+			Value:    l.current,
+			Position: l.position,
+			Meta: make(map[string]interface{}),
+		}
+		if l.arrayState.arrayDepth != 0 {
+		l.tokens = append(l.tokens, token)
+		l.current = ""
+	} else if l.current == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionCall {
+		l.arrayState.functionDepth++
+		l.arrayState.contextStack = append(l.arrayState.contextStack, "function")
+		token := Token{
+			Type:     tokenType,
+			Value:    l.current,
+			Position: l.position,
+		}
+		l.tokens = append(l.tokens, token)
+		l.current = ""
+
+	}
+}*/
 
 func (l *Lexer) checkPHPTag(i int) bool {
 	if i+4 >= len(l.input) {
@@ -733,10 +801,7 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 
 		case char == ',' && !l.inString && depth == 1:
 			// Only process commas at the current array depth
-			if l.current == "exponent" {
-				fmt.Println("exponent")
 
-			}
 			if l.current != "" {
 				l.tokens = append(l.tokens, Token{
 					Type:     TokenArrayElement,
@@ -760,6 +825,7 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 			if l.current != "" && !l.inString {
 				l.current = strings.TrimSpace(l.current)
 			}
+		case char == '$' && !l.inString:
 
 		default:
 			l.current += string(char)
@@ -771,13 +837,15 @@ func (l *Lexer) tokenizeArrayElements(startIndex int) (int, error) {
 	return i, errors.New("unterminated array")
 }
 
-func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, []Token, []Token, error) {
+func (l *Lexer) tokenizeFunctionParameters(startIndex int, methodName string) (int, []Token, []Token, error) {
 	paramTokens := make([]Token, 0)
 	i := startIndex
 	depth := 1
 	inType := false
 	paramInit := make([]Token, 0)
-
+	if _, exists := l.DefaultParamSymbolTable[methodName]; !exists {
+		l.DefaultParamSymbolTable[methodName] = make(map[string]string)
+	}
 	for i < len(l.input) {
 		char := rune(l.input[i])
 
@@ -811,6 +879,7 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, []Token, []Toke
 				// Create parameter initialization token
 				if len(paramTokens) > 0 && paramTokens[len(paramTokens)-1].Type == TokenParameter {
 					paramName := paramTokens[len(paramTokens)-1].Value
+					l.DefaultParamSymbolTable[methodName][paramName] = arrayValue
 					paramInit = append(paramInit, Token{
 						Type:     TokenParameterInit,
 						Value:    fmt.Sprintf("%s := %s", paramName, arrayValue),
@@ -910,7 +979,9 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, []Token, []Toke
 					break
 				}
 			}
-
+			if l.current == "type" {
+				l.current = "_type"
+			}
 			paramName := l.current
 			paramTokens = append(paramTokens, Token{
 				Type:     TokenParameter,
@@ -923,6 +994,9 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, []Token, []Toke
 		case char == '=':
 			// Handle default values
 			if l.current != "" {
+				if l.current == "type" {
+					l.current = "_type"
+				}
 				paramTokens = append(paramTokens, Token{
 					Type:     TokenParameter,
 					Value:    l.current,
@@ -940,18 +1014,23 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int) (int, []Token, []Toke
 			// Add parameter initialization token
 			if len(paramTokens) > 0 && paramTokens[len(paramTokens)-1].Type == TokenParameter {
 				paramName := paramTokens[len(paramTokens)-1].Value
+				l.DefaultParamSymbolTable[methodName][paramName] = value
 				paramInit = append(paramInit, Token{
 					Type:     TokenParameterInit,
-					Value:    fmt.Sprintf("%s := %s", paramName, value),
+					Value:    fmt.Sprintf("%s = %s", paramName, value),
 					Position: l.position,
 				})
 			}
+
 			i = newIndex
 			continue
 
 		case char == ',' && depth == 1:
 			// Handle parameter separation
 			if l.current != "" {
+				if l.current == "type" {
+					l.current = "_type"
+				}
 				if inType {
 					paramTokens = append(paramTokens, Token{
 						Type:     TokenTypeHint,
@@ -1140,7 +1219,7 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 				if err != nil {
 					return i, "", err
 				}
-				if ty == "any" {
+				if ty == "any" || ty == "" {
 					return i + 1, associativeArrayValue.String(), nil
 				} else {
 					s := strings.Replace(associativeArrayValue.String(), "interface{}", ty, 1)
@@ -1152,7 +1231,7 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 			if err != nil {
 				return i, "", err
 			}
-			if ty == "any" {
+			if ty == "any" || ty == "" {
 				return i + 1, arrayValue.String(), nil
 			} else {
 				s := strings.Replace(arrayValue.String(), "any", ty, 1)
@@ -1224,7 +1303,7 @@ type array interface {
 
 func (c *associativeArrayType) checkElementType() string {
 	if len(c.associativeArray) == 0 {
-		return "empty"
+		return ""
 	}
 
 	var firstType string
@@ -1258,7 +1337,7 @@ func (c *associativeArrayType) checkElementType() string {
 			}
 		}
 		if allInts {
-			firstType = "int"
+			firstType = "float64"
 		}
 	case map[string]interface{}:
 		return "any"
@@ -1271,7 +1350,7 @@ func (c *associativeArrayType) checkElementType() string {
 
 func (c *arrayType) checkElementType() string {
 	if len(c.array) == 0 {
-		return "empty"
+		return ""
 	}
 
 	// Check the first element's type
@@ -1297,7 +1376,7 @@ func (c *arrayType) checkElementType() string {
 			}
 		}
 		if allInts {
-			firstType = "int"
+			firstType = "float64"
 		}
 	case map[string]interface{}:
 		return "any"
@@ -1864,10 +1943,6 @@ func (l *Lexer) tryParseCompoundSymbol(i int) (int, bool) {
 		threeChar := string(l.input[i]) + string(l.input[i+1]) + string(l.input[i+2])
 		if l.compoundSymbols[threeChar] {
 			l.current = threeChar
-			//Debug
-			if threeChar == "==0" {
-				fmt.Println("==0")
-			}
 			l.addToken(TokenSymbol)
 			return i + 2, true
 		}
