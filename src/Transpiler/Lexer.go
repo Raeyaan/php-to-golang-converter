@@ -128,7 +128,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 	l.addToken(TokenMultilineComment)
 	l.current = ""
 	*/
-	case char == '/' && nextChar == '*' && !l.inString && !l.inComment:
+	case (char == '/' && nextChar == '*') && !l.inString && !l.inComment:
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
@@ -176,7 +176,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 		}
 		return i, nil
 
-	case (char == '/' && nextChar == '/') && !l.inString && !l.multiLineComment:
+	case (char == '/' && nextChar == '/' || char == '#') && !l.inString && !l.multiLineComment:
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
@@ -211,6 +211,12 @@ func (l *Lexer) processToken(i int) (int, error) {
 				i++
 				continue
 			}
+
+			/*if (char == '"' || char == '\'') && char != l.stringQuoteChar {
+				l.current += "\" + string(char)
+				i++
+				continue
+			}*/
 
 			// Check for closing quote
 			if char == l.stringQuoteChar {
@@ -371,6 +377,14 @@ func (l *Lexer) processToken(i int) (int, error) {
 				Position: l.position,
 			})
 			i++ // skip the next colon
+			if i+1 < len(l.input) && (l.input[i+1:i+3] == "++" || l.input[i+1:i+3] == "--") {
+				l.tokens = append(l.tokens, Token{
+					Type:     TokenOperator,
+					Value:    string(rune(l.input[i+1])),
+					Position: l.position,
+				})
+				i += 2 // skip the next two characters
+			}
 		} else {
 			if l.current != "" {
 				l.addToken(l.determineType())
@@ -600,6 +614,10 @@ func (l *Lexer) determineType() TokenType {
 
 	// Check for keywords first
 	if tokenType, isKeyword := Keywords[l.current]; isKeyword {
+		switch l.current {
+		case "FALSE", "TRUE", "NULL", "NULLABLE", "UNION", "INTERSECTION", "CALLABLE", "VOID":
+			l.current = strings.ToLower(l.current)
+		}
 		return tokenType
 	}
 
@@ -1015,6 +1033,15 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int, methodName string) (i
 			if len(paramTokens) > 0 && paramTokens[len(paramTokens)-1].Type == TokenParameter {
 				paramName := paramTokens[len(paramTokens)-1].Value
 				l.DefaultParamSymbolTable[methodName][paramName] = value
+				switch value {
+				case "TRUE":
+					value = "true"
+				case "FALSE":
+					value = "false"
+				case "NULL":
+					value = "nil"
+				default:
+				}
 				paramInit = append(paramInit, Token{
 					Type:     TokenParameterInit,
 					Value:    fmt.Sprintf("%s = %s", paramName, value),
@@ -1215,7 +1242,8 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 			depth--
 			if isAssociative {
 				associativeArrayValue.WriteString("}")
-				ty, err := parseArrayString(associativeArrayValue.String())
+				return i + 1, associativeArrayValue.String(), nil
+				/*ty, err := parseArrayString(associativeArrayValue.String())
 				if err != nil {
 					return i, "", err
 				}
@@ -1224,10 +1252,11 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 				} else {
 					s := strings.Replace(associativeArrayValue.String(), "interface{}", ty, 1)
 					return i + 1, s, nil
-				}
+				}*/
 			}
 			arrayValue.WriteString("}")
-			ty, err := parseArrayString(arrayValue.String())
+			return i + 1, arrayValue.String(), nil
+			/*ty, err := parseArrayString(arrayValue.String())
 			if err != nil {
 				return i, "", err
 			}
@@ -1236,7 +1265,7 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 			} else {
 				s := strings.Replace(arrayValue.String(), "any", ty, 1)
 				return i + 1, s, nil
-			}
+			}*/
 
 		case char == '"' || char == '\'':
 			if inString {
@@ -1337,7 +1366,7 @@ func (c *associativeArrayType) checkElementType() string {
 			}
 		}
 		if allInts {
-			firstType = "float64"
+			firstType = "int"
 		}
 	case map[string]interface{}:
 		return "any"
@@ -1376,7 +1405,7 @@ func (c *arrayType) checkElementType() string {
 			}
 		}
 		if allInts {
-			firstType = "float64"
+			firstType = "int"
 		}
 	case map[string]interface{}:
 		return "any"
@@ -1719,7 +1748,15 @@ func (l *Lexer) tokenizePropertyDeclaration(startIndex int) (int, error) {
 			if err != nil {
 				return i, err
 			}
-
+			switch value {
+			case "TRUE":
+				value = "true"
+			case "FALSE":
+				value = "false"
+			case "NULL":
+				value = "nil"
+			default:
+			}
 			// Add initialization token
 			l.tokens = append(l.tokens, Token{
 				Type:     TokenParameterInit,
@@ -1900,6 +1937,7 @@ func (l *Lexer) initCompoundSymbols() {
 		"===": true,
 		"!==": true,
 		"<=":  true,
+		"!=":  true,
 		">=":  true,
 		"=>":  true,
 		"->":  true,
@@ -1917,6 +1955,8 @@ func (l *Lexer) initCompoundSymbols() {
 		"&=":  true,
 		"|=":  true,
 		"^=":  true,
+		">>":  true,
+		"<<":  true,
 		"<<=": true,
 		">>=": true,
 		"==":  true,

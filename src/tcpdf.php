@@ -2013,7 +2013,7 @@ class TCPDF {
 	protected function setPageFormat($format, $orientation='P') {
 		if (!empty($format) AND isset($this->pagedim[$this->page])) {
 			// remove inherited values
-			unset($this->pagedim[$this->page]);
+			($this->pagedim[$this->page]);
 		}
 		if (is_string($format)) {
 			// get page measures from format name
@@ -3135,7 +3135,7 @@ class TCPDF {
 			// this page has been already added
 			$this->setPage($this->page + 1);
 			$this->setY($this->tMargin);
-			return;
+			return;theadMargins
 		}
 		// start a new page
 		if ($this->state == 0) {

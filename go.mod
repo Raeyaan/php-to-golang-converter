@@ -1,3 +1,3 @@
 module raeyaan.internal/Transpiler
 
-go 1.23rc1
+go 1.24.0

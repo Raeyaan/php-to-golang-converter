@@ -615,3 +615,38 @@ func pack(format string, n uint32) []byte {
 func intToBool(n int) bool {
 	return n != 0
 }
+
+type iterable interface {
+	iterableType()
+}
+type mapIterable struct {
+	// Map to iterate over
+	Map map[string]interface{}
+}
+type sliceIterable struct {
+	// Slice to iterate over
+	Slice []interface{}
+}
+
+func isMapOrSlice(x interface{}) string {
+	v := reflect.ValueOf(x)
+	switch v.Kind() {
+	case reflect.Map:
+		return fmt.Sprintf("map[string]interface{}")
+	case reflect.Slice, reflect.Array:
+		return fmt.Sprintf("[]interface{}")
+	case reflect.String:
+		return fmt.Sprintf("string")
+	default:
+		return ""
+	}
+
+}
+
+func StrCaseCmp(a, b string) int {
+	// lowercase both, then lexicographically compare
+	return strings.Compare(
+		strings.ToLower(a),
+		strings.ToLower(b),
+	)
+}

@@ -2505,6 +2505,8 @@ class TCPDF_STATIC {
 	 * @since 5.0.010 (2010-05-17)
 	 * @public static
 	 */
+
+	 
 	public static function swapPageBoxCoordinates($page, $pagedim) {
 		foreach (self::$pageboxes as $type) {
 			// swap X and Y coordinates

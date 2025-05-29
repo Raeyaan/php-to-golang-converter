@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"raeyaan.internal/Transpiler/src/Transpiler"
-
 	"strings"
 )
 
@@ -22,7 +21,7 @@ func main() {
 	// Create multiwriter to write to both console and file
 	writer := io.MultiWriter(file)
 
-	content, err := os.ReadFile("src/tcpdf.php") // Replace with your PHP file name
+	content, err := os.ReadFile("src/input.php") // Replace with your PHP file name
 	if err != nil {
 		log.Fatal("Error reading file:", err)
 	}
@@ -44,8 +43,17 @@ func main() {
 		fmt.Fprintf(writer2, "Type:%v\n Value: %v\n", token.Type, token.Value)
 
 	}
-
-	parser := Transpiler.NewParser(tokens, lexer.DefaultParamSymbolTable)
+	symbolTable := &Transpiler.SymbolTable{
+		GlobalScope: &Transpiler.Scope{
+			Type:      Transpiler.GlobalScope,
+			Variables: make(map[string]*Transpiler.VariableSymbol),
+			Classes:   make(map[string]*Transpiler.ClassSymbol),
+			Functions: make(map[string]*Transpiler.FunctionSymbol),
+		},
+		Classes:   make(map[string]*Transpiler.ClassSymbol),
+		Functions: make(map[string]*Transpiler.FunctionSymbol),
+	}
+	parser := Transpiler.NewParser(tokens, lexer.DefaultParamSymbolTable, symbolTable)
 	ast, err := parser.Parse()
 	if err != nil {
 		fmt.Println("Parser error:", err)
@@ -56,9 +64,11 @@ func main() {
 		fmt.Println("AST is nil")
 		return
 	}
+	semanticAnalyzer := Transpiler.NewSemanticAnalyzer(ast, symbolTable)
+	err = semanticAnalyzer.Analyze()
 	printAST(ast, 0, make(map[*Transpiler.Node]bool), writer)
 
-	generator := Transpiler.NewGenerator()
+	generator := Transpiler.NewGenerator(symbolTable)
 	goCode := generator.GenerateGoCode(ast)
 	err = os.WriteFile("output.go", []byte(goCode), 0644)
 	if err != nil {

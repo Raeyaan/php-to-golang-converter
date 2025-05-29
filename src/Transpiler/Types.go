@@ -1,202 +1,205 @@
 package Transpiler
 
 // Node types
-type NodeType int
+type NodeType string
 
 // Token types
-type TokenType int
+type TokenType string
 
 // NodeType constants for AST nodes
 const (
-	NodeNone NodeType = iota
-	NodeProgram
-	NodeExpression
-	NodeStatement
-	NodeBlock
-	NodeFunctionDeclaration
-	NodeClassDeclaration
-	NodeMethodDeclaration
-	NodePropertyDeclaration
-	NodeVariableDeclaration
-	NodeAssignmentExpression
-	NodeBinaryExpression
-	NodeUnaryExpression
-	NodeLiteral
-	NodeIdent
-	NodeIfStatement
-	NodeElseStatement
-	NodeWhileStatement
-	NodeForStatement
-	NodeForeachStatement
-	NodeSwitchStatement
-	NodeCaseClause
-	NodeReturnStatement
-	NodeBreakStatement
-	NodeContinueStatement
-	NodeKeyword
-	NodeSymbol
-	NodeString
-	NodeInt
-	NodeComment
-	NodePHP
-	NodeCondition
-	NodeBody
-	NodeVariable
-	NodeParameterList
-	NodeParameter
-	NodeEOF
-	NodeTypeHint
-	NodeVariadicParameter
-	NodeIdentifier
-	NodePropertyDecl
-	NodeVisibility
-	NodeArrayInit
-	NodeKeyValuePair
-	NodeArrayAccess
-	NodeStructType
-	NodeStructField
-	NodeNamespace
-	NodeUse
-	NodeInclude
-	NodeTryCatch
-	NodeCatchClause
-	NodeFinallyClause
-	NodeThrow
-	NodeInterface
-	NodeTrait
-	NodeAbstract
-	NodeStatic
-	NodeConst
-	NodePHPDoc
-	NodePHPDocTag
-	NodePHPDocType
-	NodeRoot
-	NodeClass
-	NodeMethod
-	NodeFunction
-	NodeFunctionCall
-	NodeNumber
-	NodeBoolean
-	NodeNull
-	NodeArray
-	NodeObject
-	NodeProperty
-	NodeMethodCall
-	NodeStaticMethodCall
-	NodeStaticPropertyAccess
-	NodeStaticArrayAccess
-	NodeNew
-	NodeInstanceof
-	NodeBinary
-	NodeUnary
-	NodeTernary
-	NodeAssignment
-	NodeReturn
-	NodeBreak
-	NodeContinue
-	NodeTry
-	NodeCatch
-	NodeFinally
-	NodeIf
-	NodeElseIfStatement
-	NodeElse
-	NodeFor
-	NodeForeach
-	NodeWhile
-	NodeDoWhileStatement
-	NodeSwitch
-	NodeCase
-	NodeDefault
-	NodeArrayKey
-	NodeArrayElement
-	NodeParameterInit
-	NodePointerReceiverReference
-	NodePointerReceiverValue
-	NodePropertyAccess
-	NodeStaticClass
-	NodeScopeResolution
-	NodeCallback
-	NodeLogicalAnd
-	NodeLogicalOr
+	NodeNone                     NodeType = "NodeNone"
+	NodeProgram                           = "NodeProgram"
+	NodeExpression                        = "NodeExpression"
+	NodeStatement                         = "NodeStatement"
+	NodeBlock                             = "NodeBlock"
+	NodeFunctionDeclaration               = "NodeFunctionDeclaration"
+	NodeClassDeclaration                  = "NodeClassDeclaration"
+	NodeMethodDeclaration                 = "NodeMethodDeclaration"
+	NodePropertyDeclaration               = "NodePropertyDeclaration"
+	NodeVariableDeclaration               = "NodeVariableDeclaration"
+	NodeAssignmentExpression              = "NodeAssignmentExpression"
+	NodeBinaryExpression                  = "NodeBinaryExpression"
+	NodeUnaryExpression                   = "NodeUnaryExpression"
+	NodeLiteral                           = "NodeLiteral"
+	NodeIdent                             = "NodeIdent"
+	NodeIfStatement                       = "NodeIfStatement"
+	NodeElseStatement                     = "NodeElseStatement"
+	NodeWhileStatement                    = "NodeWhileStatement"
+	NodeForStatement                      = "NodeForStatement"
+	NodeForeachStatement                  = "NodeForeachStatement"
+	NodeSwitchStatement                   = "NodeSwitchStatement"
+	NodeCaseClause                        = "NodeCaseClause"
+	NodeReturnStatement                   = "NodeReturnStatement"
+	NodeBreakStatement                    = "NodeBreakStatement"
+	NodeContinueStatement                 = "NodeContinueStatement"
+	NodeKeyword                           = "NodeKeyword"
+	NodeSymbol                            = "NodeSymbol"
+	NodeString                            = "NodeString"
+	NodeInt                               = "NodeInt"
+	NodeComment                           = "NodeComment"
+	NodePHP                               = "NodePHP"
+	NodeCondition                         = "NodeCondition"
+	NodeBody                              = "NodeBody"
+	NodeVariable                          = "NodeVariable"
+	NodeParameterList                     = "NodeParameterList"
+	NodeParameter                         = "NodeParameter"
+	NodeParameterDeclaration              = "NodeParameterDeclaration"
+	NodeEOF                               = "NodeEOF"
+	NodeTypeHint                          = "NodeTypeHint"
+	NodeVariadicParameter                 = "NodeVariadicParameter"
+	NodeIdentifier                        = "NodeIdentifier"
+	NodePropertyDecl                      = "NodePropertyDecl"
+	NodeVisibility                        = "NodeVisibility"
+	NodeArrayInit                         = "NodeArrayInit"
+	NodeKeyValuePair                      = "NodeKeyValuePair"
+	NodeArrayAccess                       = "NodeArrayAccess"
+	NodeStructType                        = "NodeStructType"
+	NodeStructField                       = "NodeStructField"
+	NodeNamespace                         = "NodeNamespace"
+	NodeUse                               = "NodeUse"
+	NodeInclude                           = "NodeInclude"
+	NodeTryCatch                          = "NodeTryCatch"
+	NodeCatchClause                       = "NodeCatchClause"
+	NodeFinallyClause                     = "NodeFinallyClause"
+	NodeThrow                             = "NodeThrow"
+	NodeInterface                         = "NodeInterface"
+	NodeTrait                             = "NodeTrait"
+	NodeAbstract                          = "NodeAbstract"
+	NodeStatic                            = "NodeStatic"
+	NodeConst                             = "NodeConst"
+	NodePHPDoc                            = "NodePHPDoc"
+	NodePHPDocTag                         = "NodePHPDocTag"
+	NodePHPDocType                        = "NodePHPDocType"
+	NodeRoot                              = "NodeRoot"
+	NodeClass                             = "NodeClass"
+	NodeMethod                            = "NodeMethod"
+	NodeFunction                          = "NodeFunction"
+	NodeFunctionCall                      = "NodeFunctionCall"
+	NodeNumber                            = "NodeNumber"
+	NodeBoolean                           = "NodeBoolean"
+	NodeNull                              = "NodeNull"
+	NodeArray                             = "NodeArray"
+	NodeObject                            = "NodeObject"
+	NodeProperty                          = "NodeProperty"
+	NodeMethodCall                        = "NodeMethodCall"
+	NodeStaticMethodCall                  = "NodeStaticMethodCall"
+	NodeStaticPropertyAccess              = "NodeStaticPropertyAccess"
+	NodeStaticArrayAccess                 = "NodeStaticArrayAccess"
+	NodeNew                               = "NodeNew"
+	NodeInstanceof                        = "NodeInstanceof"
+	NodeBinary                            = "NodeBinary"
+	NodeUnary                             = "NodeUnary"
+	NodeTernary                           = "NodeTernary"
+	NodeAssignment                        = "NodeAssignment"
+	NodeReturn                            = "NodeReturn"
+	NodeBreak                             = "NodeBreak"
+	NodeContinue                          = "NodeContinue"
+	NodeTry                               = "NodeTry"
+	NodeCatch                             = "NodeCatch"
+	NodeFinally                           = "NodeFinally"
+	NodeIf                                = "NodeIf"
+	NodeElseIfStatement                   = "NodeElseIfStatement"
+	NodeElse                              = "NodeElse"
+	NodeFor                               = "NodeFor"
+	NodeForeach                           = "NodeForeach"
+	NodeWhile                             = "NodeWhile"
+	NodeDoWhileStatement                  = "NodeDoWhileStatement"
+	NodeSwitch                            = "NodeSwitch"
+	NodeCase                              = "NodeCase"
+	NodeDefault                           = "NodeDefault"
+	NodeArrayKey                          = "NodeArrayKey"
+	NodeArrayElement                      = "NodeArrayElement"
+	NodeParameterInit                     = "NodeParameterInit"
+	NodeVariableInit                      = "NodeVariableInit"
+	NodePointerReceiverReference          = "NodePointerReceiverReference"
+	NodePointerReceiverValue              = "NodePointerReceiverValue"
+	NodePropertyAccess                    = "NodePropertyAccess"
+	NodeStaticClass                       = "NodeStaticClass"
+	NodeScopeResolution                   = "NodeScopeResolution"
+	NodeCallback                          = "NodeCallback"
+	NodeLogicalAnd                        = "NodeLogicalAnd"
+	NodeLogicalOr                         = "NodeLogicalOr"
 )
 
 // NodeTypeDecl constants for PHPDoc related nodes
 
 // TokenType constants for lexical tokens
 const (
-	TokenNone TokenType = iota
-	TokenEOF
-	TokenIdent // Base identifier token
-	TokenNumber
-	TokenString
-	TokenSymbol
-	TokenOperator
-	TokenKeyword
-	TokenComment
-	TokenVariable  // For variables starting with $
-	TokenReference // For & parameters
-	TokenArrayType // For array type hints
-	TokenTypeHint  // For type hints in parameters and properties
-	TokenWhitespace
-	TokenPHP // For PHP tags
-	TokenMultilineComment
-	TokenNull       // For null value
-	TokenTrue       // For true value
-	TokenFalse      // For false value
-	TokenVisibility // For public/private/protected
-	TokenStatic     // For static keyword
-	TokenConst      // For const keyword
-	TokenNamespace  // For namespace keyword
-	TokenUse        // For use keyword
-	TokenInterface  // For interface keyword
-	TokenTrait      // For trait keyword
-	TokenAbstract   // For abstract keyword
-	TokenThrow      // For throw keyword
-	TokenTry        // For try keyword
-	TokenCatch      // For catch keyword
-	TokenFinally    // For finally keyword
-	TokenVariadic   // For
-	TokenObjectCall // variadic parameters (...$args)
-	TokenNew
-	TokenCallback
+	TokenNone TokenType = "TokenNone"
+	TokenEOF            = "TokenEOF"
+	// End of file token
+	TokenIdent            = "TokenIdent"    // Base identifier token
+	TokenNumber           = "TokenNumber"   // For numeric literals
+	TokenString           = "TokenString"   // For string literals
+	TokenSymbol           = "TokenSymbol"   // For symbols like (, ), {, }, etc.
+	TokenOperator         = "TokenOperator" // For operators like +, -, *, /, etc.
+	TokenKeyword          = "TokenKeyword"  // For keywords like if, else, while, etc.
+	TokenComment          = "TokenComment"
+	TokenVariable         = "TokenVariable"         // For variables starting with $
+	TokenReference        = "TokenReference"        // For & parameters
+	TokenArrayType        = "TokenArrayType"        // For array type hints
+	TokenTypeHint         = "TokenTypeHint"         // For type hints in parameters and properties
+	TokenWhitespace       = "TokenWhitespace"       // For whitespace characters
+	TokenPHP              = "TokenPHP"              // For PHP tags
+	TokenMultilineComment = "TokenMultilineComment" // For /* ... */ comments
+	TokenNull             = "TokenNull"             // For null value
+	TokenTrue             = "TokenTrue"             // For true value
+	TokenFalse            = "TokenFalse"            // For false value
+	TokenVisibility       = "TokenVisibility"       // For public/private/protected
+	TokenStatic           = "TokenStatic"           // For static keyword
+	TokenConst            = "TokenConst"            // For const keyword
+	TokenNamespace        = "TokenNamespace"        // For namespace keyword
+	TokenUse              = "TokenUse"              // For use keyword
+	TokenInterface        = "TokenInterface"        // For interface keyword
+	TokenTrait            = "TokenTrait"            // For trait keyword
+	TokenAbstract         = "TokenAbstract"         // For abstract keyword
+	TokenThrow            = "TokenThrow"            // For throw keyword
+	TokenTry              = "TokenTry"              // For try keyword
+	TokenCatch            = "TokenCatch"            // For catch keyword
+	TokenFinally          = "TokenFinally"          // For finally keyword
+	TokenVariadic         = "TokenVariadic"         // For
+	TokenObjectCall       = "TokenObjectCall"       // variadic parameters (...$args)
+	TokenNew              = "TokenNew"
+	TokenCallback         = "TokenCallback"
 	// Function-related tokens
-	TokenFunctionDeclaration // For function declarations
-	TokenFunctionName        // For function names
-	TokenFunctionCall        // For function calls
-	TokenParameter           // For function parameters
-	TokenParameterInit
-	TokenDefaultParameter // For default parameters
+	TokenFunctionDeclaration = "TokenFunctionDeclaration" // For function declarations
+	TokenFunctionName        = "TokenFunctionName"        // For function names
+	TokenFunctionCall        = "TokenFunctionCall"        // For function calls
+	TokenParameter           = "TokenParameter"           // For function parameters
+	TokenParameterInit       = "TokenParameterInit"
+	TokenDefaultParameter    = "TokenDefaultParameter" // For default parameters
 	// For parameter initialization
-	TokenInstanceCall // For -> method calls
-	TokenIdentifier
+	TokenInstanceCall = "TokenInstanceCall" // For -> method calls
+	TokenIdentifier   = "TokenIdentifier"
 
 	// Variable-related tokens
-	TokenVariableDeclaration // For variable declarations
-	TokenPropertyDeclaration
-	TokenVariableCall // For variable usage
+	TokenVariableDeclaration = "TokenVariableDeclaration" // For variable declarations
+	TokenPropertyDeclaration = "TokenPropertyDeclaration"
+	TokenVariableCall        = "TokenVariableCall" // For variable usage
 
 	// Array-related tokens
-	TokenArrayElement // For array elements
-	TokenArrayKey     // For array keys
+	TokenArrayElement = "TokenArrayElement" // For array elements
+	TokenArrayKey     = "TokenArrayKey"     // For array keys
 
 	// Token types for attributes and advanced type system
-	TokenAttributeStart
-	TokenAttribute
-	TokenNullableType
-	TokenUnionType
-	TokenIntersectionType
-	TokenGenericType
-	TokenSelfType
-	TokenParentType
-	TokenCallableType
-	TokenVoidType
-	TokenColon
-	TokenScopeResolution
-	TokenArrayAccess
-	TokenStaticClassAccess
-	TokenVariableVariable
-	TokenTypeCast
-	TokenArrayValue
+	TokenAttributeStart    = "TokenAttributeStart"
+	TokenAttribute         = "TokenAttribute"
+	TokenNullableType      = "TokenNullableType"
+	TokenUnionType         = "TokenUnionType"
+	TokenIntersectionType  = "TokenIntersectionType"
+	TokenGenericType       = "TokenGenericType"
+	TokenSelfType          = "TokenSelfType"
+	TokenParentType        = "TokenParentType"
+	TokenCallableType      = "TokenCallableType"
+	TokenVoidType          = "TokenVoidType"
+	TokenColon             = "TokenColon"
+	TokenScopeResolution   = "TokenScopeResolution"
+	TokenArrayAccess       = "TokenArrayAccess"
+	TokenStaticClassAccess = "TokenStaticClassAccess"
+	TokenVariableVariable  = "TokenVariableVariable"
+	TokenTypeCast          = "TokenTypeCast"
+	TokenArrayValue        = "TokenArrayValue"
 )
 
 // IsValidType checks if a string is a valid PHP type
@@ -295,9 +298,12 @@ var Keywords = map[string]TokenType{
 	"catch":     TokenKeyword,
 	"finally":   TokenKeyword,
 	"throw":     TokenKeyword,
+	"NULL":      TokenNull,
 	"null":      TokenNull,
 	"true":      TokenTrue,
+	"TRUE":      TokenTrue,
 	"false":     TokenFalse,
+	"FALSE":     TokenFalse,
 	"new":       TokenNew,
 }
 
@@ -332,6 +338,7 @@ var symbols = map[string]TokenType{
 	"+":          TokenOperator,
 	"-":          TokenOperator,
 	"*":          TokenOperator,
+	"^":          TokenOperator,
 	"/":          TokenOperator,
 	"%":          TokenOperator,
 	"&&":         TokenOperator,
