@@ -1,4 +1,4 @@
-package Transpiler
+package transpiler
 
 import (
 	"fmt"
@@ -30,6 +30,7 @@ type SemanticAnalyzer struct {
 	phpFunctionReturnTypeMap map[string]string
 	phpFunctionParamTypeMap  map[string][]string
 	visitedNodes             map[*Node]bool
+	Verbose                  bool
 }
 
 func NewSemanticAnalyzer(ast *Node, symbolTable *SymbolTable) *SemanticAnalyzer {
@@ -197,44 +198,44 @@ func NewSemanticAnalyzer(ast *Node, symbolTable *SymbolTable) *SemanticAnalyzer 
 	}
 }
 
-// Analyze performs multi-pass semantic analysis
+// Analyze performs multi-pass semantic analysis across all five inference stages.
 func (sa *SemanticAnalyzer) Analyze() error {
-	// First build a map of class nodes for efficient access
+	// First build maps of class and function nodes for efficient access
 	sa.buildClassNodeMap()
 	sa.buildFunctionNodeMap()
 	// Initialize property reference table from class nodes
 	sa.initializePropertyTable()
 
-	// First pass: infer property types from direct assignments
+	// Pass 1: infer property and method-local variable types from direct assignments and calls
 	sa.firstPass()
-	// Only continue if we made changes in the first pass
-	if !sa.typeChanges {
-		sa.applyInferredTypes()
-		sa.PrintAnalysisResults()
-		return nil
-	}
+	sa.applyInferredTypes()
 
-	// Second pass: infer variable types based on assigned properties
+	// Pass 2: analyze array/map container shapes and per-path element types
 	sa.typeChanges = false
 	sa.ProcessArrayAssignments()
+	sa.applyInferredTypes()
 
-	// Only continue if we made changes in the second pass
-	if !sa.typeChanges {
-		sa.applyInferredTypes()
-		sa.PrintAnalysisResults()
-		return nil
-	}
-
-	// Third pass: more complex inference for both variables and properties
-	for sa.typeChanges {
+	// Pass 3: fixed-point cross-propagation between properties, variables, and containers
+	sa.typeChanges = true
+	pass := 0
+	for sa.typeChanges && pass < sa.maxPasses {
 		sa.typeChanges = false
+		pass++
 		sa.PropagateTypes()
 		sa.applyInferredTypes()
 	}
+
+	// Pass 4 & 5: infer method return types, global function variable types, and function return types
 	sa.inferMethodReturnTypes()
+	sa.currentClass = nil
+	sa.currentMethod = nil
 	sa.inferFunctionVariableTypes()
 	sa.inferFunctionReturnTypes()
-	sa.PrintAnalysisResults()
+	sa.applyInferredTypes()
+
+	if sa.Verbose {
+		sa.PrintAnalysisResults()
+	}
 	return nil
 }
 
@@ -353,21 +354,26 @@ func (sa *SemanticAnalyzer) analyzeReturnValue(returnValue *Node) string {
 			return sa.getArrayElementTypeForReturn(returnValue)
 		}
 
-		// Check method parameters
+		// Check method or function parameters
 		if sa.currentMethod != nil {
 			for _, param := range sa.currentMethod.Parameters {
-				if param.ParamName == varName {
-					if param.ParamType != "" {
-						return param.ParamType
-					}
+				if param.ParamName == varName && param.ParamType != "" {
+					return param.ParamType
 				}
 			}
-		}
-
-		// Regular variable - check in local variables
-		if sa.currentMethod != nil && sa.currentMethod.LocalVariables != nil {
-			if varSymbol, exists := sa.currentMethod.LocalVariables[varName]; exists {
-				if varSymbol.VarType != "" {
+			if sa.currentMethod.LocalVariables != nil {
+				if varSymbol, exists := sa.currentMethod.LocalVariables[varName]; exists && varSymbol.VarType != "" {
+					return varSymbol.VarType
+				}
+			}
+		} else if sa.currentFunction != nil {
+			for _, param := range sa.currentFunction.Parameters {
+				if param.ParamName == varName && param.ParamType != "" {
+					return param.ParamType
+				}
+			}
+			if sa.currentFunction.LocalVariables != nil {
+				if varSymbol, exists := sa.currentFunction.LocalVariables[varName]; exists && varSymbol.VarType != "" {
 					return varSymbol.VarType
 				}
 			}
@@ -440,6 +446,9 @@ func (sa *SemanticAnalyzer) analyzeReturnValue(returnValue *Node) string {
 		// Check PHP built-in functions
 		if returnType, ok := sa.phpFunctionReturnTypeMap[functionName]; ok {
 			return returnType
+		}
+		if fn, ok := sa.SymbolTable.Functions[functionName]; ok && fn.ReturnType != "" {
+			return fn.ReturnType
 		}
 
 		return "interface{}"
@@ -876,7 +885,10 @@ func (sa *SemanticAnalyzer) processMethodCall(node *Node, variableTypes map[stri
 		}
 
 		// Adjust index for method vs function calls
-		paramIndex := i - 1
+		paramIndex := i
+		if node.Type == NodePointerReceiverReference {
+			paramIndex = i - 1
+		}
 
 		// Check if we have a parameter at this index
 		if paramIndex >= len(method.Parameters) {
@@ -1983,7 +1995,7 @@ func (sa *SemanticAnalyzer) handleValueToArrayAssignment(left, right *Node, vari
 	if rightBaseSymbol != nil && sa.isContainer(rightBaseSymbol, rightIsProperty) && (leftElementContainerInfo == nil || leftElementContainerInfo.ContainerType == "") {
 		rightContainerInfo := sa.getContainerInfo(rightBaseSymbol, rightIsProperty)
 		sa.propagateContainerStructure(leftBaseSymbol, leftIsProperty, leftAccessPath, rightContainerInfo)
-	} else if rightType != "" && rightType != "interface{}" && leftElementContainerInfo.ContainerType == "" {
+	} else if rightType != "" && rightType != "interface{}" && (leftElementContainerInfo == nil || leftElementContainerInfo.ContainerType == "") {
 		// Right side is simple type
 		sa.setElementType(leftBaseSymbol, leftIsProperty, leftAccessPath, rightType)
 	}
@@ -1994,7 +2006,7 @@ func (sa *SemanticAnalyzer) handleArrayToValueAssignment(left, right *Node, vari
 	leftBaseSymbol, _, leftIsProperty := sa.extractBaseSymbol(left)
 	rightBaseSymbol, _, rightIsProperty := sa.extractBaseSymbol(right)
 
-	if rightBaseSymbol == nil {
+	if rightBaseSymbol == nil || leftBaseSymbol == nil {
 		return
 	}
 
@@ -2004,7 +2016,7 @@ func (sa *SemanticAnalyzer) handleArrayToValueAssignment(left, right *Node, vari
 	rightElementContainerInfo := sa.getElementContainerInfo(rightBaseSymbol, rightIsProperty, rightAccessPath)
 	leftElementContainerInfo := sa.getContainerInfo(leftBaseSymbol, leftIsProperty)
 
-	if rightElementContainerInfo != nil && rightElementContainerInfo.ContainerType != "" && leftElementContainerInfo.ContainerType == "" {
+	if rightElementContainerInfo != nil && rightElementContainerInfo.ContainerType != "" && (leftElementContainerInfo == nil || leftElementContainerInfo.ContainerType == "") {
 		// The array element is itself a container
 		if leftIsProperty {
 			propSymbol := leftBaseSymbol.(*PropertySymbol)
@@ -2677,6 +2689,9 @@ func (sa *SemanticAnalyzer) PrintAnalysisResults() {
 		}
 	}
 	for funcname, funcSymbol := range sa.SymbolTable.Functions {
+		if _, isUserDefined := sa.functionNodes[funcname]; !isUserDefined {
+			continue
+		}
 		fmt.Printf("\nFunction: %s\n", funcname)
 
 		// Print parameters
@@ -2882,7 +2897,7 @@ func (sa *SemanticAnalyzer) inferSimpleType(node *Node) string {
 					return method.ReturnType
 				}
 			}
-		} else if _, ok := node.Meta["isArrayAccess"]; ok && len(node.Children) > 1 {
+		} else if _, ok := node.Meta["isArrayAccess"]; ok && len(node.Children) > 1 && sa.currentClass != nil {
 			propName := node.Value
 			if propSymbol, exists := sa.currentClass.Properties[propName]; exists && propSymbol.IsContainer {
 				// Build the access path using existing method
@@ -2916,6 +2931,10 @@ func (sa *SemanticAnalyzer) inferSimpleType(node *Node) string {
 
 	case NodeObject:
 		return "*" + node.Value
+	case NodeNew:
+		if len(node.Children) > 0 {
+			return "*" + node.Children[0].Value
+		}
 	}
 	return "" // Unknown type
 }
@@ -3184,7 +3203,10 @@ func (sa *SemanticAnalyzer) processMethodCallArguments(node *Node, variableTypes
 		}
 
 		// Adjust index for method vs function calls
-		paramIndex := i - 1
+		paramIndex := i
+		if node.Type == NodePointerReceiverReference {
+			paramIndex = i - 1
+		}
 
 		// Check if we have a parameter at this index
 		if paramIndex >= len(method.Parameters) {
@@ -3455,6 +3477,9 @@ func (sa *SemanticAnalyzer) processMethodCallForArrays(node *Node) {
 
 		// Adjust index for method vs function calls
 		paramIndex := i
+		if node.Type == NodePointerReceiverReference {
+			paramIndex = i - 1
+		}
 
 		// Check if we have a parameter at this index
 		if paramIndex >= len(method.Parameters) {

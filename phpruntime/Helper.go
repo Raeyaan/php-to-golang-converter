@@ -1,4 +1,4 @@
-package main
+package phpruntime
 
 import (
 	"encoding/binary"
@@ -23,9 +23,9 @@ func Str_repeat(s string, count int) string {
 }
 
 type ParamsSubstr struct {
-	s      interface{} // Accepts any type (string, int, float, etc.)
-	start  interface{} // Start position (int, string, etc.)
-	length interface{} // Length (int, string, etc.)
+	S      interface{} // Accepts any type (string, int, float, etc.)
+	Start  interface{} // Start position (int, string, etc.)
+	Length interface{} // Length (int, string, etc.)
 }
 
 // Converts any input to a PHP-style string
@@ -72,9 +72,10 @@ func ConvertToInt(val interface{}) int {
 
 // PHP-like substr with type conversion
 func Substr(p *ParamsSubstr) string {
-	s := ConvertToString(p.s)
-	start := ConvertToInt(p.start)
-	length := ConvertToInt(p.length)
+	s := ConvertToString(p.S)
+	start := ConvertToInt(p.Start)
+	hasLength := p.Length != nil
+	length := ConvertToInt(p.Length)
 
 	runes := []rune(s)
 	strLen := len(runes)
@@ -92,8 +93,10 @@ func Substr(p *ParamsSubstr) string {
 
 	// Handle length
 	var end int
-	if length == 0 {
-		end = strLen // PHP default: "to the end"
+	if !hasLength {
+		end = strLen // PHP default when length omitted: "to the end"
+	} else if length == 0 {
+		return ""
 	} else if length > 0 {
 		end = start + length
 	} else {
@@ -340,37 +343,37 @@ func FloatVal(v interface{}) float64 {
 }
 
 type ParamsPregSplit struct {
-	pattern string
-	input   string
-	limit   int
-	flags   int
+	Pattern string
+	Input   string
+	Limit   int
+	Flags   int
 }
 
 func Preg_split(p *ParamsPregSplit) []string {
-	re, err := regexp.Compile(p.pattern)
+	re, err := regexp.Compile(p.Pattern)
 	if err != nil {
 		return nil
 	}
 
 	// Adjust limit for PHP-like behavior
-	adjustedLimit := p.limit
+	adjustedLimit := p.Limit
 	switch {
 	case adjustedLimit == 0:
-		adjustedLimit = 1
+		adjustedLimit = -1
 	case adjustedLimit < 0:
 		adjustedLimit = -1
 	}
 
 	// Handle DELIM_CAPTURE by splitting with captured groups
-	if p.flags&PREG_SPLIT_DELIM_CAPTURE != 0 {
-		return splitWithCapture(re, p.input, adjustedLimit, p.flags)
+	if p.Flags&PREG_SPLIT_DELIM_CAPTURE != 0 {
+		return splitWithCapture(re, p.Input, adjustedLimit, p.Flags)
 	}
 
 	// Standard split without capture
-	parts := re.Split(p.input, adjustedLimit)
+	parts := re.Split(p.Input, adjustedLimit)
 
 	// Apply NO_EMPTY filter
-	if p.flags&PREG_SPLIT_NO_EMPTY != 0 {
+	if p.Flags&PREG_SPLIT_NO_EMPTY != 0 {
 		parts = filterEmpty(parts)
 	}
 
@@ -425,6 +428,11 @@ var phpModifierToGo = map[rune]string{
 	'i': "(?i)", // Case-insensitive
 	'm': "(?m)", // Multi-line mode
 	's': "(?s)", // Dot matches newline
+}
+
+// PhpRegexToGo converts a PHP delimited PCRE pattern (e.g. "/foo/i") into a Go RE2 pattern.
+func PhpRegexToGo(phpRegex string) string {
+	return phpRegexToGo(phpRegex)
 }
 
 func phpRegexToGo(phpRegex string) string {
@@ -584,6 +592,10 @@ func createUnmatchedEntry(flags int) []interface{} {
 	return []interface{}{"", -1}
 }
 
+func Pack(format string, n uint32) []byte {
+	return pack(format, n)
+}
+
 func pack(format string, n uint32) []byte {
 	var result []byte
 
@@ -612,6 +624,10 @@ func pack(format string, n uint32) []byte {
 
 	return result
 }
+func IntToBool(n int) bool {
+	return n != 0
+}
+
 func intToBool(n int) bool {
 	return n != 0
 }

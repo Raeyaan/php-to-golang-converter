@@ -1,4 +1,4 @@
-package Transpiler
+package transpiler
 
 import (
 	"fmt"
@@ -25,6 +25,7 @@ type Parser struct {
 	defaultParamvalues             map[string]map[string]string
 	beingParsedMethod              string
 	SymbolTable                    *SymbolTable
+	Verbose                        bool
 }
 
 func NewParser(tokens []Token, defaultParams map[string]map[string]string, table *SymbolTable) *Parser {
@@ -83,18 +84,25 @@ func (p *Parser) Parse() (*Node, error) {
 
 		if t, e := p.propertyNodeReferenceTable[i].Meta["type"]; e && strings.Contains(t.(string), "[") && len(totalTypes) > 1 {
 			p.propertyNodeReferenceTable[i].Meta["type"] = "interface{}"
-			fmt.Println("More than one Type  " + i + "\n" + strings.Join(totalTypes, " "))
+			if p.Verbose {
+				fmt.Println("More than one Type  " + i + "\n" + strings.Join(totalTypes, " "))
+			}
 		} else if e && len(totalTypes) == 1 {
-			fmt.Println("Type Detected    " + i + "  " + t.(string) + "\n" + strings.Join(totalTypes, " "))
+			if p.Verbose {
+				fmt.Println("Type Detected    " + i + "  " + t.(string) + "\n" + strings.Join(totalTypes, " "))
+			}
 			delete(p.propertyTypeAssignmentTracking, i)
 		} else if len(totalTypes) == 0 {
-			fmt.Println("Type not saved in total types  " + i + "\n")
-			if e && t != "" {
-				fmt.Println("Some thing saved as Type  " + i + "   " + t.(string))
+			if p.Verbose {
+				fmt.Println("Type not saved in total types  " + i + "\n")
+				if e && t != "" {
+					fmt.Println("Some thing saved as Type  " + i + "   " + t.(string))
+				}
 			}
-			p.propertyNodeReferenceTable[i].Meta["type"] = "interface{}"
-
-		} else {
+			if !e || t == "" {
+				p.propertyNodeReferenceTable[i].Meta["type"] = "interface{}"
+			}
+		} else if p.Verbose {
 			fmt.Println("Unknown  " + i + "\n" + strings.Join(totalTypes, " "))
 		}
 	}
@@ -319,6 +327,9 @@ func (p *Parser) Statement() (*Node, error) {
 	case TokenParameterInit:
 		stmt, err = p.ParseParameterInit()
 		p.Advance()
+	case TokenAttributeStart, TokenAttribute:
+		p.Advance()
+		return nil, nil
 	default:
 		stmt, err = p.Expression()
 	}
@@ -527,12 +538,21 @@ func (p *Parser) ParseForStatement() (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		if initExpr.Value == "=" {
-			if _, ok := p.variableInitializationTracker[initExpr.Children[0].Value]; !ok {
-				p.variableInitializationTracker[initExpr.Children[0].Value] = true
-				p.variableParamTypeTracker[initExpr.Children[0].Value].typ = "int"
+		if initExpr.Value == "=" && len(initExpr.Children) > 0 {
+			varName := initExpr.Children[0].Value
+			if p.variableInitializationTracker == nil {
+				p.variableInitializationTracker = make(map[string]bool)
 			}
-
+			if p.variableParamTypeTracker == nil {
+				p.variableParamTypeTracker = make(map[string]*typeInfo)
+			}
+			if _, ok := p.variableInitializationTracker[varName]; !ok {
+				p.variableInitializationTracker[varName] = true
+				if _, exists := p.variableParamTypeTracker[varName]; !exists {
+					p.variableParamTypeTracker[varName] = &typeInfo{}
+				}
+				p.variableParamTypeTracker[varName].typ = "int"
+			}
 		}
 		node.Children = append(node.Children, initExpr)
 	}
@@ -684,39 +704,19 @@ func (p *Parser) EchoStatement() (*Node, error) {
 	node := &Node{Type: NodeExpression}
 	node.Children = append(node.Children, &Node{Type: NodeKeyword, Value: "echo"})
 
-	if p.CurrentToken().Type == TokenString {
-		node.Children = append(node.Children, &Node{Type: NodeString, Value: p.CurrentToken().Value})
-		p.Advance()
-	} else if p.CurrentToken().Type == TokenVariable || p.CurrentToken().Type == TokenVariableCall || p.CurrentToken().Type == TokenVariableDeclaration {
-		str, err := p.VariableStatement()
+	for !p.IsAtEnd() && p.CurrentToken().Value != ";" {
+		expr, err := p.Expression()
 		if err != nil {
 			return nil, err
 		}
-		node.Children = append(node.Children, str)
-	} else if p.CurrentToken().Type == TokenInstanceCall {
-		str, err := p.ParseInstanceCall(&Node{
-			Type:     NodePointerReceiverReference,
-			Children: make([]*Node, 0),
-			Meta:     make(map[string]interface{}),
-		})
-		if err != nil {
-			return nil, err
+		if expr != nil {
+			node.Children = append(node.Children, expr)
 		}
-		node.Children = append(node.Children, str)
-
-	} else if p.CurrentToken().Type == TokenObjectCall {
-		str, err := p.ParseObjectCall(&Node{
-			Type:     NodePointerReceiverValue,
-			Value:    p.CurrentToken().Value,
-			Children: make([]*Node, 0),
-			Meta:     make(map[string]interface{}),
-		})
-		if err != nil {
-			return nil, err
+		if !p.IsAtEnd() && p.CurrentToken().Type == TokenSymbol && p.CurrentToken().Value == "," {
+			p.Advance()
+			continue
 		}
-		node.Children = append(node.Children, str)
-	} else {
-		return nil, fmt.Errorf("expected string after echo, got %v", p.CurrentToken().Value)
+		break
 	}
 
 	return node, nil
@@ -784,8 +784,11 @@ func (p *Parser) ParseCondition() (*Node, error) {
 	for !p.IsAtEnd() && p.CurrentToken().Value != ")" {
 		switch p.CurrentToken().Type {
 		case TokenTrue:
-			// Before accessing condition.Children[0], check if it exists
-			if condition != nil && len(condition.Children) > 0 {
+			condition.Children = append(condition.Children, &Node{
+				Type:  NodeLiteral,
+				Value: "true",
+			})
+			if len(condition.Children) > 0 {
 				p.ProcessLogicalBinaryExpression(condition.Children[0])
 			}
 		case TokenFalse:
@@ -957,7 +960,11 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 	if err := p.expect(TokenArrayType, "array"); err != nil {
 		return nil, err
 	}
-	if err := p.expect(TokenSymbol, "("); err != nil {
+	closeDelim := ")"
+	if p.CurrentToken().Type == TokenSymbol && p.CurrentToken().Value == "[" {
+		closeDelim = "]"
+		p.Advance()
+	} else if err := p.expect(TokenSymbol, "("); err != nil {
 		return nil, err
 	}
 
@@ -967,7 +974,7 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 		}
 		lastPosition = p.current
 
-		if p.CurrentToken().Value == ")" {
+		if p.CurrentToken().Value == closeDelim {
 			break
 		}
 
@@ -976,29 +983,26 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 			continue
 		}
 
-		element, err := p.ParseArrayElement()
+		element, err := p.ParseArrayElementForDelim(closeDelim)
 		if err != nil {
 			return nil, fmt.Errorf("Error parsing element at position %d: %v", p.current, err)
 		}
 		if valueType == "" {
-			valueType = element.Meta["type"].(string)
-		} else if valueType != element.Meta["type"] && valueType != "interface{}" {
+			if t, ok := element.Meta["type"].(string); ok {
+				valueType = t
+			}
+		} else if element.Meta["type"] != valueType && valueType != "interface{}" {
 			valueType = "interface{}"
 		}
 		node.Children = append(node.Children, element)
 
-		if p.CurrentToken().Value == ")" {
+		if p.CurrentToken().Value == closeDelim {
 			break
 		}
-
-		/*if p.CurrentToken().Value != "," {
-			return nil, fmt.Errorf("expected ',' or ')' at position %d, got %v", p.current, p.CurrentToken().Value)
-		}
-		p.Advance()*/
 	}
 
-	if err := p.expect(TokenSymbol, ")"); err != nil {
-		return nil, fmt.Errorf("Missing closing parenthesis at position %d: %v", p.current, err)
+	if err := p.expect(TokenSymbol, closeDelim); err != nil {
+		return nil, fmt.Errorf("Missing closing delimiter %s at position %d: %v", closeDelim, p.current, err)
 	}
 	if len(node.Children) > 0 {
 		if _, ok := node.Children[0].Children[0].Meta["isKey"]; ok {
@@ -1007,42 +1011,30 @@ func (p *Parser) ParseArrayInitialization() (*Node, error) {
 			node.Meta["type"] = "[]interface{}"
 		}
 	} else {
-		node.Meta["type"] = "[]interface{}" + valueType
+		node.Meta["type"] = "[]interface{}"
 	}
 
 	return node, nil
 }
 
 func (p *Parser) ParseArrayElement() (*Node, error) {
+	return p.ParseArrayElementForDelim(")")
+}
+
+func (p *Parser) ParseArrayElementForDelim(closeDelim string) (*Node, error) {
 	node := &Node{
 		Type:     NodeArrayElement,
 		Children: make([]*Node, 0),
 		Meta:     make(map[string]interface{}),
 	}
 
-	// Check for key => value syntax
-	/*if p.CurrentToken().Type == TokenArrayKey {
-		keyNode := &Node{
-			Type:  NodeArrayKey,
-			Value: p.CurrentToken().Value,
-		}
-		node.Children = append(node.Children, keyNode)
-		p.Advance()
-
-		// Expect =>
-		if p.CurrentToken().Type != TokenOperator || p.CurrentToken().Value != "=>" {
-			return nil, fmt.Errorf("expected '=>' after array key, got %v", p.CurrentToken().Value)
-		}
-		p.Advance() // consume =>
-	}*/
-
-	// Parse the value
+	// Parse the value (or key before =>)
 	value, err := p.Expression()
 	if err != nil {
 		return nil, err
 	}
 	if p.CurrentToken().Value == "=>" {
-		value.Meta = make(map[string]interface{})
+		value.ensureMeta()
 		value.Meta["isKey"] = true
 		node.Children = append(node.Children, value)
 		p.Advance()
@@ -1055,56 +1047,25 @@ func (p *Parser) ParseArrayElement() (*Node, error) {
 		node.Children = append(node.Children, realValue)
 		if realValue.Type == NodeArrayInit {
 			p.depth++
-			if value.Type != NodeFunctionCall && p.CurrentToken().Value != ")" {
-				p.Advance()
-
-			}
-			return node, nil
 		}
-
-		if realValue.Type != NodeFunctionCall && p.CurrentToken().Value != ")" {
-			p.Advance()
-
-		} else if realValue.Type == NodeFunctionCall && p.CurrentToken().Value == "," {
+		if p.CurrentToken().Value == "," {
 			p.Advance()
 		}
-
-		return node, nil
-	} else {
-		node.Meta["type"] = p.inferValueType(value)
-		node.Children = append(node.Children, value)
-		if value.Type == NodeArrayInit {
-			p.depth++
-			if value.Type != NodeFunctionCall && p.CurrentToken().Value != ")" {
-				p.Advance()
-
-			}
-			return node, nil
-		}
-
-		if value.Type != NodeFunctionCall && p.CurrentToken().Value != ")" {
-			p.Advance()
-
-		}
-
 		return node, nil
 	}
 
-	/*if value.Type == NodeArrayInit {
+	node.Meta["type"] = p.inferValueType(value)
+	node.Children = append(node.Children, value)
+	if value.Type == NodeArrayInit {
 		p.depth++
-		if (p.depth > 2) && p.CurrentToken().Value == ")" {
-			p.Advance()
-			return node, nil
-		} else {
-			return node, nil
-		}
+	}
+	if p.CurrentToken().Value == "," {
+		p.Advance()
+	} else if value.Type != NodeFunctionCall && p.CurrentToken().Value != closeDelim && p.CurrentToken().Value == "," {
+		p.Advance()
+	}
 
-	} else {
-		if value.Type != NodeFunctionCall {
-			p.Advance()
-		}
-	}*/
-
+	return node, nil
 }
 
 func (p *Parser) ParseArrayAccess() (*Node, error) {
@@ -1246,7 +1207,7 @@ func (p *Parser) AssignmentExpression(node *Node) (*Node, error) {
 			}
 
 			p.Advance() // consume operator
-			if p.beingParsedMethod == "Header" {
+			if p.Verbose && p.beingParsedMethod == "Header" {
 				fmt.Println("Header")
 			}
 			right, err := p.AssignmentExpression(nil)
@@ -1562,7 +1523,7 @@ func (p *Parser) PrimaryExpression() (*Node, error) {
 		node = &Node{Type: NodeNumber, Value: token.Value}
 		p.Advance()
 	case TokenString:
-		node = &Node{Type: NodeString, Value: fmt.Sprintf("\"%s\"", token.Value[1:len(token.Value)-1])}
+		node = &Node{Type: NodeString, Value: phpStringToGoLiteral(token.Value)}
 		p.Advance()
 	case TokenIdent:
 		node = &Node{Type: NodeIdent, Value: token.Value}
@@ -1619,8 +1580,9 @@ func (p *Parser) PrimaryExpression() (*Node, error) {
 			case "++", "--":
 				node = &Node{
 					Type:     NodeUnaryExpression,
-					Value:    node.Value,
-					Children: []*Node{{Type: NodeSymbol, Value: p.CurrentToken().Value}},
+					Value:    p.CurrentToken().Value,
+					Children: []*Node{node},
+					Meta:     map[string]interface{}{"postfix": true},
 				}
 				p.Advance()
 			case "[":
@@ -2348,6 +2310,9 @@ func (p *Parser) ParseFunctionDeclaration(rootNode *Node) (*Node, error) {
 
 	functionName := p.CurrentToken().Value
 	functionNode.Value = functionName
+	functionNode.ensureMeta()
+	p.beingParsedMethod = functionName
+	p.functionsNames[functionName] = functionName
 	p.Advance()
 
 	functionSymbol := &FunctionSymbol{
@@ -2390,7 +2355,8 @@ func (p *Parser) ParseFunctionDeclaration(rootNode *Node) (*Node, error) {
 			// Extract type from parameter node
 			for _, child := range paramNode.Children {
 				if child.Type == NodeTypeHint {
-					paramType = child.Value
+					paramType = convertPHPTypeToGo(child.Value)
+					child.Value = paramType
 					break
 				}
 			}
@@ -2569,7 +2535,6 @@ func (p *Parser) ParseFunctionDeclaration(rootNode *Node) (*Node, error) {
 	p.variableParamTypeTracker = nil
 	p.methodParams = nil
 
-	functionNode.Children = append(functionNode.Children, body)
 	p.SymbolTable.CurrentScope = oldScope
 	return functionNode, nil
 }
@@ -3126,7 +3091,8 @@ func (p *Parser) ParseMethodDeclaration(visibility string, isStatic bool, classN
 			// Extract type from parameter node
 			for _, child := range paramNode.Children {
 				if child.Type == NodeTypeHint {
-					paramType = child.Value
+					paramType = convertPHPTypeToGo(child.Value)
+					child.Value = paramType
 					break
 				}
 			}
@@ -3356,34 +3322,29 @@ func (p *Parser) ParsePropertyDeclaration(visibility string, isStatic bool, clas
 		},
 	}
 
-	// Check for PHPDoc type information from previous comment
-	if len(classNode.Children) > 0 && p.lastNodeWasPHPDoc() {
-		docNode := p.getLastPHPDocNode()
+	// Check for PHPDoc type information from immediately preceding class or root comment
+	var docNode *Node
+	if len(classNode.Children) > 0 && classNode.Children[len(classNode.Children)-1].Type == NodePHPDoc {
+		docNode = classNode.Children[len(classNode.Children)-1]
+	} else if len(classNode.Children) > 0 && p.lastNodeWasPHPDoc() {
+		docNode = p.getLastPHPDocNode()
+	}
+	if docNode != nil {
 		for _, tag := range docNode.Children {
-			if tag.Value == "var" && tag.Meta["name"] == propertyName {
-				typeStr := tag.Meta["type"].(string)
-				propSymbol.UsagePatterns.PHPDocType = typeStr
+			if tag.Value == "var" && (tag.Meta["name"] == propertyName || tag.Meta["name"] == nil || tag.Meta["name"] == "") {
+				typeStr, _ := tag.Meta["type"].(string)
+				if typeStr != "" {
+					propSymbol.UsagePatterns.PHPDocType = typeStr
+					goType := convertPHPTypeToGo(typeStr)
+					propertyNode.Meta["type"] = goType
 
-				// Convert PHP type to Go type
-				goType := convertPHPTypeToGo(typeStr)
-				//propSymbol.PropertyType = goType
-				propertyNode.Meta["type"] = goType
-
-				// Parse array type information
-				if strings.HasPrefix(typeStr, "array<") {
-					//propSymbol.UsagePatterns.PHPDocType = typeStr
-
-					// Handle array type hints
-					innerType := strings.TrimPrefix(typeStr, "array<")
-					innerType = strings.TrimSuffix(innerType, ">")
-
-					if strings.Contains(innerType, ",") {
-						// Format: array<keyType,valueType>
-						parts := strings.Split(innerType, ",")
-						keyType := strings.TrimSpace(parts[0])
-						if keyType == "string" {
-							//propSymbol.UsagePatterns.HasStringKeys = true
-							propSymbol.IsContainer = true
+					if strings.HasPrefix(typeStr, "array<") {
+						innerType := strings.TrimSuffix(strings.TrimPrefix(typeStr, "array<"), ">")
+						if strings.Contains(innerType, ",") {
+							parts := strings.Split(innerType, ",")
+							if strings.TrimSpace(parts[0]) == "string" {
+								propSymbol.IsContainer = true
+							}
 						}
 					}
 				}
@@ -3420,10 +3381,9 @@ func (p *Parser) ParsePropertyDeclaration(visibility string, isStatic bool, clas
 		propertyNode.Children = append(propertyNode.Children, defaultValue)
 
 		// Infer type from default value if not already set
-		if propertyNode.Meta["type"] == "" {
+		if existingType, hasType := propertyNode.Meta["type"]; !hasType || existingType == "" {
 			inferredType := p.inferValueType(defaultValue)
 			if inferredType != "" {
-				//propSymbol.PropertyType = inferredType
 				propertyNode.Meta["type"] = inferredType
 			}
 		}
@@ -3712,9 +3672,10 @@ func (p *Parser) ParseSwitchStatement() (*Node, error) {
 				return nil, err
 			}
 		}
+		hasCaseBrace := false
 		if p.CurrentToken().Value == "{" {
+			hasCaseBrace = true
 			p.Advance() // consume '{'
-
 		}
 		// Parse case body statements until break, next case, or end of switch
 		bodyNode := &Node{Type: NodeBody, Children: make([]*Node, 0)}
@@ -3729,10 +3690,8 @@ func (p *Parser) ParseSwitchStatement() (*Node, error) {
 				if err := p.expect(TokenSymbol, ";"); err != nil {
 					return nil, err
 				}
-				if p.CurrentToken().Value == "}" {
-					if err := p.expect(TokenSymbol, "}"); err != nil {
-						return nil, err
-					}
+				if hasCaseBrace && p.CurrentToken().Value == "}" {
+					p.Advance()
 				}
 				break
 			} else if p.CurrentToken().Value == "return" {
@@ -3741,30 +3700,15 @@ func (p *Parser) ParseSwitchStatement() (*Node, error) {
 					return nil, err
 				}
 				bodyNode.Children = append(bodyNode.Children, rtn)
-				if p.CurrentToken().Value == "}" {
-					if err := p.expect(TokenSymbol, "}"); err != nil {
-						return nil, err
-					}
+				if hasCaseBrace && p.CurrentToken().Value == "}" {
+					p.Advance()
 				}
 				break
 			}
 
 			if p.CurrentToken().Value == "case" || p.CurrentToken().Value == "default" || p.CurrentToken().Value == "}" {
-				if p.CurrentToken().Value == "}" && len(bodyNode.Children) > 0 {
-					// Consume the case block's closing brace
+				if hasCaseBrace && p.CurrentToken().Value == "}" {
 					p.Advance()
-					break
-				}
-
-				// Only handle switch closing if we're actually at the switch's end
-				if caseNode.Meta["default"] == true {
-					// Now consume the switch's closing brace
-					if p.CurrentToken().Value == "}" {
-						err := p.expect(TokenSymbol, "}")
-						if err != nil {
-							return nil, err
-						}
-					}
 				}
 				break
 			}
@@ -4073,7 +4017,10 @@ func (p *Parser) ParsePHPDocType(caller string, typeStr string) *Node {
 				if slices.Contains(types, "array") {
 					node.Value = "interface{}"
 				} else {
-					slices.Delete(types, slices.Index(types, "null"), slices.Index(types, "null"))
+					nullIdx := slices.Index(types, "null")
+					if nullIdx >= 0 {
+						types = slices.Delete(types, nullIdx, nullIdx+1)
+					}
 					node.Value = convertPHPTypeToGo(types[0])
 				}
 			} else if slices.Contains(types, "float") && slices.Contains(types, "int") {
@@ -4373,17 +4320,30 @@ func (p *Parser) peek() Token {
 }
 
 func (p *Parser) ParseParameterInit() (*Node, error) {
-	paramName := strings.Split(p.CurrentToken().Value, " =")[0]
-	paramValue := strings.Split(p.CurrentToken().Value, "= ")[1]
+	parts := strings.SplitN(p.CurrentToken().Value, "=", 2)
+	paramName := strings.TrimSpace(strings.TrimSuffix(parts[0], ":"))
+	paramValue := ""
+	if len(parts) > 1 {
+		paramValue = strings.TrimSpace(parts[1])
+	}
 
 	if paramValue == "null" || paramValue == "NULL" || paramValue == "\"\"" || paramValue == "0" || paramValue == "false" {
 		paramValue = fmt.Sprintf("Zero(%v)", paramName)
 	}
 
-	for _, pa := range p.SymbolTable.CurrentScope.OwnerMethod.Parameters {
-		if pa.ParamName == paramName {
-			pa.DefaultValue = paramValue
-			break
+	if p.SymbolTable.CurrentScope != nil && p.SymbolTable.CurrentScope.OwnerMethod != nil {
+		for _, pa := range p.SymbolTable.CurrentScope.OwnerMethod.Parameters {
+			if pa.ParamName == paramName {
+				pa.DefaultValue = paramValue
+				break
+			}
+		}
+	} else if fn, ok := p.SymbolTable.Functions[p.beingParsedMethod]; ok && fn != nil {
+		for _, pa := range fn.Parameters {
+			if pa.ParamName == paramName {
+				pa.DefaultValue = paramValue
+				break
+			}
 		}
 	}
 
@@ -4722,19 +4682,19 @@ func (p *Parser) inferValueType(node *Node) string {
 		// Check for compound operators
 		left, right := p.inferValueType(node.Children[0]), p.inferValueType(node.Children[1])
 		//right := p.inferValueType(node.Children[1])
-		if left == "float" && right == "int" {
+		if (left == "float" || left == "float64") && right == "int" {
 			if node.Children[1].Type == NodePointerReceiverReference || node.Children[1].Type == NodeVariable {
 				if _, ok := node.Children[1].Meta["isArrayAccess"]; !ok {
 					node.Children[1].Meta["typeCast"] = "float64"
 				} else {
 					p.MarkNodeAsContainer(node.Children[1])
-					node.Children[1].Children[len(node.Children)-1].ensureMeta()
-					node.Children[1].Children[len(node.Children)-1].Meta["typeAssertion"] = "float64"
+					node.Children[1].Children[len(node.Children[1].Children)-1].ensureMeta()
+					node.Children[1].Children[len(node.Children[1].Children)-1].Meta["typeAssertion"] = "float64"
 				}
 			}
 			return "float64"
 
-		} else if right == "float" && left == "int" {
+		} else if (right == "float" || right == "float64") && left == "int" {
 			if node.Children[0].Type == NodePointerReceiverReference || node.Children[0].Type == NodeVariable {
 				if _, ok := node.Children[0].Meta["isArrayAccess"]; !ok {
 					node.Children[0].Meta["typeCast"] = "float64"
@@ -4838,9 +4798,11 @@ func (p *Parser) inferValueType(node *Node) string {
 				p.variableParamTypeTracker[node.Value] = &typeInfo{}
 			}
 
-			if _, isArrayAccess := node.Meta["isArrayAccess"]; isArrayAccess && (typ.typ != "interface{}" || typ.typ != "") {
+			if _, isArrayAccess := node.Meta["isArrayAccess"]; isArrayAccess && typ.typ != "interface{}" && typ.typ != "" {
 				p.MarkNodeAsContainer(node)
-				return typ.typ[indexNth(typ.typ, "]", len(node.Children))+1:]
+				if idx := indexNth(typ.typ, "]", len(node.Children)); idx >= 0 && idx+1 <= len(typ.typ) {
+					return typ.typ[idx+1:]
+				}
 			}
 			return typ.typ
 		} else {
@@ -4934,6 +4896,13 @@ func (p *Parser) inferValueType(node *Node) string {
 				}
 			}
 		}
+	case NodeObject:
+		return "*" + node.Value
+	case NodeNew:
+		if len(node.Children) > 0 {
+			return "*" + node.Children[0].Value
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -5319,11 +5288,11 @@ func (p *Parser) MarkNodeAsContainer(node *Node) {
 
 	// Handle variable nodes
 	if node.Type == NodeVariable {
+		if p.variableParamTypeTracker == nil {
+			p.variableParamTypeTracker = make(map[string]*typeInfo)
+		}
 		// If the variable exists in our tracker, update its isContainer property
 		if t, exists := p.variableParamTypeTracker[node.Value]; exists && !t.isContainer {
-			if _, exists := p.variableParamTypeTracker[node.Value]; !exists {
-				p.variableParamTypeTracker[node.Value] = &typeInfo{}
-			}
 			t.isContainer = true
 		} else if !exists {
 			// If the variable doesn't exist in our tracker, add it
@@ -5388,4 +5357,73 @@ func (p *Parser) findVariableAssignmentsInCondition(node *Node) {
 func Zero[T comparable](v T) T {
 	var zero T
 	return zero
+}
+
+// phpStringToGoLiteral converts a single- or double-quoted PHP string token into a valid Go string literal.
+func phpStringToGoLiteral(raw string) string {
+	if len(raw) < 2 {
+		return strconv.Quote(raw)
+	}
+	quote := raw[0]
+	inner := raw[1 : len(raw)-1]
+	if quote == '\'' {
+		// In PHP single-quoted strings, only \' and \\ are escape sequences.
+		var decoded strings.Builder
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '\'' || inner[i+1] == '\\') {
+				decoded.WriteByte(inner[i+1])
+				i++
+			} else {
+				decoded.WriteByte(inner[i])
+			}
+		}
+		return strconv.Quote(decoded.String())
+	}
+
+	// Double-quoted PHP string: preserve valid Go escapes, escape any unrecognized `\x` (e.g. regex `\s`, `\d`).
+	var out strings.Builder
+	out.WriteByte('"')
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c == '"' {
+			out.WriteString(`\"`)
+			continue
+		}
+		if c == '\n' {
+			out.WriteString(`\n`)
+			continue
+		}
+		if c == '\r' {
+			out.WriteString(`\r`)
+			continue
+		}
+		if c == '\t' {
+			out.WriteString(`\t`)
+			continue
+		}
+		if c == '\\' {
+			if i+1 < len(inner) {
+				next := inner[i+1]
+				switch next {
+				case 'n', 'r', 't', '\\', '"', 'a', 'b', 'f', 'v':
+					out.WriteByte('\\')
+					out.WriteByte(next)
+					i++
+					continue
+				case '$':
+					out.WriteByte('$')
+					i++
+					continue
+				default:
+					out.WriteString(`\\`)
+					continue
+				}
+			}
+			out.WriteString(`\\`)
+			continue
+		}
+		out.WriteByte(c)
+	}
+	out.WriteByte('"')
+	return out.String()
 }

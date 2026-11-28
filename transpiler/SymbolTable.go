@@ -1,4 +1,4 @@
-package Transpiler
+package transpiler
 
 // The entire symbol table system
 type SymbolTable struct {

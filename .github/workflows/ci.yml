@@ -1,0 +1,30 @@
+name: Go CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    name: Vet, Build & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Build all packages and CLI
+        run: go build ./...
+
+      - name: Run unit and end-to-end tests
+        run: go test -v ./...

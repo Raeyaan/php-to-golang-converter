@@ -1,7 +1,9 @@
-package Transpiler
+package transpiler
 
 import (
 	"fmt"
+	"go/format"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -80,6 +82,9 @@ func (g *Generator) generateBinaryExpression(node *Node, leftHandType string) st
 			left = fmt.Sprintf("strconv.FormatFloat(%v,'f',-1,64)", left)
 		} else {
 			left = g.generateBinaryExpression(node.Children[0], leftHandType)
+			if binaryNeedsParens(node.Value, node.Children[0].Value, false) {
+				left = "(" + left + ")"
+			}
 		}
 	} else {
 		left = g.GenerateGoCode(node.Children[0])
@@ -90,6 +95,9 @@ func (g *Generator) generateBinaryExpression(node *Node, leftHandType string) st
 			right = fmt.Sprintf("strconv.FormatFloat(%v,'f',-1,64)", right)
 		} else {
 			right = g.generateBinaryExpression(node.Children[1], leftHandType)
+			if binaryNeedsParens(node.Value, node.Children[1].Value, true) {
+				right = "(" + right + ")"
+			}
 		}
 	} else {
 		right = g.GenerateGoCode(node.Children[1])
@@ -337,6 +345,16 @@ func (g *Generator) generateAssignment(node *Node) string {
 		return g.GenerateGoCode(node.Children[0])
 	}
 
+	// Handle dynamic container element assignment `$this->prop[$key] = $val` when key/container are interface{}
+	if node.Value == "=" && node.Children[0].Type == NodePointerReceiverReference && node.Children[0].Meta["isArrayAccess"] == true && len(node.Children[0].Children) == 2 {
+		propType := g.getPropertyTypeFromSymbol(node.Children[0].Value)
+		keyNode := node.Children[0].Children[1]
+		if (propType == "" || propType == "interface{}") && g.IsInterface(keyNode) {
+			propField := g.currentReceiver + "." + g.propertyNameSync[node.Children[0].Value]
+			return fmt.Sprintf("SetContainerElem(&%s, %s, %s)", propField, g.GenerateGoCode(keyNode), g.GenerateGoCode(node.Children[1]))
+		}
+	}
+
 	left := g.GenerateGoCode(node.Children[0])
 	if node.Children[1].Type == NodeArrayInit && len(node.Children[1].Children) == 0 && (node.Children[0].Type == NodeVariable || node.Children[0].Type == NodePointerReceiverReference) {
 		if typ := g.GetContainerType(node.Children[0]); typ != "" {
@@ -376,16 +394,23 @@ func (g *Generator) generateAssignment(node *Node) string {
 		}
 		return fmt.Sprintf("%s += %s", left, right) // String concatenation
 	case "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=":
+		op := strings.TrimSuffix(node.Value, "=")
 		if _, ok := node.Children[0].Meta["appendArray"]; ok {
 			return fmt.Sprintf("%s = AppendPHPArray(%s, %s)", left, left, right)
 		} else if node.Children[0].Meta["isArrayAccess"] == true && node.Value != "=" {
 			if g.Type(node.Children[0]) != "" && g.Type(node.Children[0]) != "interface{}" {
-				return fmt.Sprintf("%s = %s.(%s) + %s", left, left, g.Type(node.Children[0]), right)
+				return fmt.Sprintf("%s = %s.(%s) %s %s", left, left, g.Type(node.Children[0]), op, right)
 			} else if g.Type(node.Children[1]) != "string" && node.Children[1].Value != "." {
-				return fmt.Sprintf("%s =  SafeToFloat64(%s) + %s", left, left, right)
+				if op == "%" || op == "&" || op == "|" || op == "^" {
+					return fmt.Sprintf("%s = SafeToInt(%s) %s SafeToInt(%s)", left, left, op, right)
+				}
+				return fmt.Sprintf("%s = SafeToFloat64(%s) %s SafeToFloat64(%s)", left, left, op, right)
 			}
 		} else if g.IsInterface(node.Children[0]) && g.Type(node.Children[1]) != "string" && node.Children[1].Value != "." && node.Value != "=" {
-			return fmt.Sprintf("%s = SafeToFloat64(%s) + %s", left, left, right)
+			if op == "%" || op == "&" || op == "|" || op == "^" {
+				return fmt.Sprintf("%s = SafeToInt(%s) %s SafeToInt(%s)", left, left, op, right)
+			}
+			return fmt.Sprintf("%s = SafeToFloat64(%s) %s SafeToFloat64(%s)", left, left, op, right)
 		}
 		return fmt.Sprintf("%s %s %s", left, node.Value, right)
 	default:
@@ -517,18 +542,23 @@ func (g *Generator) generateArrayInitialization(node *Node) string {
 
 // generateExpression handles various expression types
 func (g *Generator) generateExpression(node *Node) string {
-	var builder strings.Builder
+	if len(node.Children) > 0 && node.Children[0] != nil && node.Children[0].Type == NodeKeyword && node.Children[0].Value == "echo" {
+		var args []string
+		for _, child := range node.Children[1:] {
+			if child != nil {
+				args = append(args, g.GenerateGoCode(child))
+			}
+		}
+		return fmt.Sprintf("fmt.Println(%s)", strings.Join(args, ", "))
+	}
 
+	var builder strings.Builder
 	for _, child := range node.Children {
 		if child != nil {
 			builder.WriteString(g.GenerateGoCode(child))
 			builder.WriteString(" ")
 		}
 	}
-	if node.Children[0].Type == NodeKeyword && node.Children[0].Value == "echo" {
-		builder.WriteString(")")
-	}
-
 	return builder.String()
 }
 
@@ -545,53 +575,57 @@ func (g *Generator) generateBody(node *Node) string {
 				builder.WriteString("\n")
 			}
 		}
-		if child != nil && child.Type == NodeParameterDeclaration && node.Children[i+1].Type != NodeParameterDeclaration {
-			builder.WriteString(g.indent())
+		nextIsDiff := func(target NodeType) bool {
+			return i+1 >= len(node.Children) || node.Children[i+1] == nil || node.Children[i+1].Type != target
+		}
+		if child != nil && child.Type == NodeParameterDeclaration && nextIsDiff(NodeParameterDeclaration) {
 			if g.currentClass != "" {
 				if classSymbol, ok := g.symbolTable.Classes[g.currentClass]; ok {
-					if methodSymbol, ok := classSymbol.Methods[g.currentMethod]; ok {
-						if len(methodSymbol.Parameters) > 0 {
-							for _, param := range methodSymbol.Parameters {
-								if param.DefaultValue == "" {
-									builder.WriteString(fmt.Sprintf("\n    if params.%v == nil{\n            panic(\" %v is a required parameter\")\n    }else{\n            %v = *params.%v\n    }\n", param.ParamName, param.ParamName, param.ParamName, param.ParamName))
-								}
+					if methodSymbol, ok := classSymbol.Methods[g.currentMethod]; ok && len(methodSymbol.Parameters) > 0 {
+						for _, param := range methodSymbol.Parameters {
+							if param.DefaultValue == "" {
+								builder.WriteString(fmt.Sprintf("%sif params.%v == nil {\n%s\tpanic(\"%v is a required parameter\")\n%s} else {\n%s\t%v = *params.%v\n%s}\n",
+									g.indent(), param.ParamName, g.indent(), param.ParamName, g.indent(), g.indent(), param.ParamName, param.ParamName, g.indent()))
 							}
-							builder.WriteString("\n")
+						}
+						for _, param := range methodSymbol.Parameters {
+							builder.WriteString(fmt.Sprintf("%s_ = %s\n", g.indent(), param.ParamName))
 						}
 					}
 				}
-
 			} else if g.currentClass == "" && g.currentMethod != "" {
-				if functionSymbol, ok := g.symbolTable.Functions[g.currentMethod]; ok {
-					if len(functionSymbol.Parameters) > 0 {
-						for _, param := range functionSymbol.Parameters {
-							if param.DefaultValue == "" {
-								builder.WriteString(fmt.Sprintf("\n    if params.%v == nil{\n            panic(\" %v is a required parameter\")\n    }else{\n            %v = *params.%v\n    }\n", param.ParamName, param.ParamName, param.ParamName, param.ParamName))
-							}
+				if functionSymbol, ok := g.symbolTable.Functions[g.currentMethod]; ok && len(functionSymbol.Parameters) > 0 {
+					for _, param := range functionSymbol.Parameters {
+						if param.DefaultValue == "" {
+							builder.WriteString(fmt.Sprintf("%sif params.%v == nil {\n%s\tpanic(\"%v is a required parameter\")\n%s} else {\n%s\t%v = *params.%v\n%s}\n",
+								g.indent(), param.ParamName, g.indent(), param.ParamName, g.indent(), g.indent(), param.ParamName, param.ParamName, g.indent()))
 						}
-						builder.WriteString("\n")
+					}
+					for _, param := range functionSymbol.Parameters {
+						builder.WriteString(fmt.Sprintf("%s_ = %s\n", g.indent(), param.ParamName))
 					}
 				}
 			}
 		}
-		if child.Type == NodeVariableInit && node.Children[i+1].Type != NodeVariableInit {
-			builder.WriteString(g.indent())
-			builder.WriteString("fmt.Sprint(")
-			var tempVar strings.Builder
-
+		if child != nil && child.Type == NodeVariableInit && nextIsDiff(NodeVariableInit) {
+			var names []string
 			if g.currentClass != "" {
-				for name, _ := range g.symbolTable.Classes[g.currentClass].Methods[g.currentMethod].LocalVariables {
-					tempVar.WriteString(name + ",")
+				if cls, ok := g.symbolTable.Classes[g.currentClass]; ok {
+					if m, ok := cls.Methods[g.currentMethod]; ok {
+						for name := range m.LocalVariables {
+							names = append(names, name)
+						}
+					}
 				}
-			} else {
-				for name, _ := range g.symbolTable.Functions[g.currentMethod].LocalVariables {
-					tempVar.WriteString(name + ",")
+			} else if fn, ok := g.symbolTable.Functions[g.currentMethod]; ok {
+				for name := range fn.LocalVariables {
+					names = append(names, name)
 				}
 			}
-
-			builder.WriteString(strings.TrimSuffix(tempVar.String(), ","))
-			builder.WriteString(")")
-			builder.WriteString("\n")
+			slices.Sort(names)
+			for _, name := range names {
+				builder.WriteString(fmt.Sprintf("%s_ = %s\n", g.indent(), name))
+			}
 		}
 	}
 
@@ -665,6 +699,14 @@ func (g *Generator) generateVariable(node *Node) string {
 
 			// Get type assertion (from metadata or determine it)
 			var typeAssertion string
+
+			// Dynamic container element read `$var[$key]` when both variable and key are interface{}
+			if len(node.Children) == 1 && g.IsInterface(child) {
+				vType := g.getVariableTypeFromSymbol(name)
+				if vType == "" || vType == "interface{}" {
+					return fmt.Sprintf("GetContainerElem(%s, %s)", name, g.GenerateGoCode(child))
+				}
+			}
 
 			// Determine type based on key type
 			isStringKey := g.isStringKeyAccess(child)
@@ -878,36 +920,74 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 		}
 	}*/
 
-	// Handle namespaces at the top level
+	// Handle namespaces and top-level structure at the program root
 	if node.Type == NodeProgram {
 		g.methodNameSync = node.Meta["functions"].(map[string]string)
 		g.propertyNameSync = node.Meta["properties"].(map[string]string)
 		g.propertyTypeAssignment = node.Meta["propertyTypeAssignmentTracking"].(map[string]bool)
-		hasNamespace := false
+
+		pkgHeader := "package main\n\n"
 		for _, child := range node.Children {
-			if child.Type == NodeNamespace {
-				hasNamespace = true
-				builder.WriteString(g.GenerateGoCode(child))
+			if child != nil && child.Type == NodeNamespace {
+				pkgHeader = g.GenerateGoCode(child)
 				break
 			}
 		}
-		if !hasNamespace {
-			builder.WriteString("package main\n\n")
-		}
 
-		// Generate imports
-		builder.WriteString("import (\n\t\"fmt\"\n)\n\n")
-
-		// Generate code for all child nodes
+		// Separate declarations from top-level script statements
+		var declBuilder strings.Builder
+		var topLevelStmts []*Node
+		hasExplicitMain := false
 		for _, child := range node.Children {
-			if child != nil && child.Type != NodeNamespace {
-				builder.WriteString(g.GenerateGoCode(child))
-				builder.WriteString("\n")
+			if child == nil || child.Type == NodeNamespace || child.Type == NodePHP {
+				continue
+			}
+			if child.Type == NodeFunctionDeclaration && child.Value == "main" {
+				hasExplicitMain = true
+			}
+			switch child.Type {
+			case NodeClassDeclaration, NodeFunctionDeclaration, NodePHPDoc, NodeComment, NodeConst, NodeUse:
+				code := g.GenerateGoCode(child)
+				if code != "" {
+					declBuilder.WriteString(code)
+					declBuilder.WriteString("\n")
+				}
+			default:
+				topLevelStmts = append(topLevelStmts, child)
 			}
 		}
-		//builder.WriteString("func ternary(cond bool, a, b any) any {\n\tif cond { return a }; return b\n}\n")
-		//builder.WriteString("\tfunc Json_encode(data interface{}) string {\n\tjsons, err := json.Marshal(data)\n\t if err != nil {\n\treturn nil \n\t} \n\treturn string(jsons)\n}")
-		return builder.String()
+
+		if !hasExplicitMain && len(topLevelStmts) > 0 {
+			topVars := g.collectTopLevelAssignedVars(topLevelStmts)
+			declBuilder.WriteString("func main() {\n")
+			g.indentLevel = 1
+			for _, tv := range topVars {
+				declBuilder.WriteString(fmt.Sprintf("\tvar %s %s\n\t_ = %s\n", tv.name, tv.goType, tv.name))
+			}
+			for _, stmt := range topLevelStmts {
+				code := g.GenerateGoCode(stmt)
+				if strings.TrimSpace(code) != "" {
+					declBuilder.WriteString("\t" + code + "\n")
+				}
+			}
+			g.indentLevel = 0
+			declBuilder.WriteString("}\n")
+		}
+
+		bodyCode := declBuilder.String()
+		importsBlock := buildDynamicImports(bodyCode)
+
+		builder.WriteString(pkgHeader)
+		if importsBlock != "" {
+			builder.WriteString(importsBlock)
+			builder.WriteString("\n")
+		}
+		builder.WriteString(bodyCode)
+		raw := builder.String()
+		if formatted, err := format.Source([]byte(raw)); err == nil {
+			return string(formatted)
+		}
+		return raw
 	}
 
 	switch node.Type {
@@ -1007,11 +1087,21 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 	case NodeLiteral, NodeInt, NodeNumber:
 		return g.generateLiteral(node)
 
-	case NodeBreak:
+	case NodeBreak, NodeBreakStatement:
 		return "break"
 
-	case NodeContinue:
+	case NodeContinue, NodeContinueStatement:
 		return "continue"
+	case NodeNew:
+		return g.generateNew(node)
+	case NodeDoWhileStatement:
+		return g.generateDoWhileStatement(node)
+	case NodeThrow:
+		return g.generateThrow(node)
+	case NodeConst:
+		return g.generateConst(node)
+	case NodeUse:
+		return ""
 	case NodeStaticClass:
 		return g.generateStaticClass(node)
 	case NodeTernary:
@@ -1047,9 +1137,10 @@ func (g *Generator) GenerateGoCode(node *Node) string {
 
 // generateClassDeclaration converts a class declaration to a Go struct
 func (g *Generator) generateClassDeclaration(node *Node) string {
+	g.generatedFields = make(map[string]bool)
 	var builder strings.Builder
 	var staticProps strings.Builder
-	staticProps.WriteString("var(\n")
+	hasStaticProps := false
 
 	// Generate struct declaration
 	builder.WriteString(fmt.Sprintf("type %s struct {\n", node.Value))
@@ -1058,14 +1149,21 @@ func (g *Generator) generateClassDeclaration(node *Node) string {
 	// Generate struct fields from properties
 	for _, child := range node.Children {
 		if val, ok := child.Meta["static"]; ok && val.(bool) == true && child.Type == NodePropertyDeclaration {
-			staticProps.WriteString(strings.Split(g.GenerateGoCode(child), "`")[0])
-			if len(child.Children) == 1 {
-				staticProps.WriteString(fmt.Sprintf("%s = %s \n", g.GenerateGoCode(child), g.GenerateGoCode(child.Children[0])))
-			} else {
-				staticProps.WriteString(fmt.Sprintf("%s \n", g.GenerateGoCode(child)))
+			hasStaticProps = true
+			propDecl := strings.TrimSpace(strings.Split(g.GenerateGoCode(child), "`")[0])
+			if len(child.Children) > 0 {
+				initNode := child.Children[len(child.Children)-1]
+				if initNode.Type != NodeTypeHint {
+					staticProps.WriteString(fmt.Sprintf("\t%s = %s\n", propDecl, g.GenerateGoCode(initNode)))
+					continue
+				}
 			}
+			staticProps.WriteString(fmt.Sprintf("\t%s\n", propDecl))
 		} else if child.Type == NodePropertyDeclaration {
 			builder.WriteString(g.GenerateGoCode(child))
+		} else if child.Type == NodeConst {
+			staticProps.WriteString("\t" + g.generateConstVar(child) + "\n")
+			hasStaticProps = true
 		}
 	}
 
@@ -1080,8 +1178,10 @@ func (g *Generator) generateClassDeclaration(node *Node) string {
 		}
 	}
 	g.currentClass = ""
-	staticProps.WriteString(")\n")
-	return staticProps.String() + builder.String()
+	if hasStaticProps {
+		return "var (\n" + staticProps.String() + ")\n\n" + builder.String()
+	}
+	return builder.String()
 }
 
 // generatePropertyDeclaration converts a class property to a struct field
@@ -1159,10 +1259,6 @@ func (g *Generator) generateParameters(node *Node) string {
 			// Get parameter type
 			if len(param.Children) > 0 && param.Children[0].Type == NodeTypeHint {
 				paramType = convertPHPTypeToGo(param.Children[0].Value)
-				if paramName == "unit" {
-					fmt.Printf("Parameter: %s, Type: %s\n",
-						paramName, paramType)
-				}
 			} else {
 				paramType = "interface{}"
 			}
@@ -1483,9 +1579,6 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 		}
 		return fmt.Sprintf("fmt.Sprintf(\"%%T\",%v)", args[0])
 	case "rand":
-		if len(args) == 0 {
-			return ""
-		}
 		return fmt.Sprintf("Rand(%s)", strings.Join(args, ", "))
 	case "isset":
 		if len(args) != 1 {
@@ -1719,35 +1812,35 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 			return ""
 		}
 		if len(args) == 2 {
-			return fmt.Sprintf("Substr(&ParamsSubstr{s: %s, start: %s})", args[0], args[1])
+			return fmt.Sprintf("Substr(&ParamsSubstr{S: %s, Start: %s})", args[0], args[1])
 		}
-		return fmt.Sprintf("Substr(&ParamsSubstr{s: %s, start: %s, length: %s})", args[0], args[1], args[2])
+		return fmt.Sprintf("Substr(&ParamsSubstr{S: %s, Start: %s, Length: %s})", args[0], args[1], args[2])
 	case "preg_split":
 		if len(args) < 2 || len(args) > 4 {
 			return "! Missing arguments for 'preg_split' "
 		}
 		if len(args) == 2 {
-			return fmt.Sprintf("Preg_split(&ParamsPregSplit{pattern: phpRegexToGo(%s), input: %s})", args[0], args[1])
+			return fmt.Sprintf("Preg_split(&ParamsPregSplit{Pattern: PhpRegexToGo(%s), Input: %s})", args[0], args[1])
 		}
 		if len(args) == 3 {
-			return fmt.Sprintf("Preg_split(&ParamsPregSplit{pattern: phpRegexToGo(%s), input: %s, limit: %s})", args[0], args[1], args[2])
+			return fmt.Sprintf("Preg_split(&ParamsPregSplit{Pattern: PhpRegexToGo(%s), Input: %s, Limit: %s})", args[0], args[1], args[2])
 		}
 		if len(args) == 4 {
-			return fmt.Sprintf("Preg_split(&ParamsPregSplit{pattern: phpRegexToGo(%s), input: %s, limit: %s, flags: %s})", args[0], args[1], args[2], args[3])
+			return fmt.Sprintf("Preg_split(&ParamsPregSplit{Pattern: PhpRegexToGo(%s), Input: %s, Limit: %s, Flags: %s})", args[0], args[1], args[2], args[3])
 		}
 	case "explode", "str_split":
 		if len(args) != 2 {
 			return ""
 		}
-		return fmt.Sprintf("ConvertSliceToInterface(strings.Split(%s, %s))", args[0], args[1])
+		return fmt.Sprintf("ConvertSliceToInterface(strings.Split(%s, %s))", args[1], args[0])
 	case "strpos":
 		if len(args) < 2 || len(args) > 3 {
 			return ""
 		}
 		if len(args) == 2 {
-			return fmt.Sprintf("StrPos(&ParamsStrpos{ haystack: %s, needle: %s}) ", args[0], args[1])
+			return fmt.Sprintf("StrPos(&ParamsStrpos{Haystack: %s, Needle: %s})", args[0], args[1])
 		}
-		return fmt.Sprintf("StrPos( &ParamsStrpos{ haystack: %s, needle: %s, offset: %s}) ", args[0], args[1], args[2])
+		return fmt.Sprintf("StrPos(&ParamsStrpos{Haystack: %s, Needle: %s, Offset: %s})", args[0], args[1], args[2])
 	case "time":
 		return "time.Now().Unix()"
 	case "empty":
@@ -1791,10 +1884,10 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 			return "! Missing arguments for 'hash_hmac' "
 		}
 		if len(args) == 3 {
-			return fmt.Sprintf("HashHmac(&ParamsHashHmac{algo: %s, data: %s, key:%s})", args[0], args[1], args[2])
+			return fmt.Sprintf("HashHmac(&ParamsHashHmac{Algo: %s, Data: %s, Key: %s})", args[0], args[1], args[2])
 		}
 		if len(args) == 4 {
-			return fmt.Sprintf("HashHmac(&ParamsHashHmac{algo: %s, data: %s, key:%s, raw:%s})", args[0], args[1], args[2], args[3])
+			return fmt.Sprintf("HashHmac(&ParamsHashHmac{Algo: %s, Data: %s, Key: %s, Raw: %s})", args[0], args[1], args[2], args[3])
 		}
 	case "md5":
 		if len(args) != 1 {
@@ -1904,10 +1997,10 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 			return ""
 		}
 		if len(args) == 2 {
-			return fmt.Sprintf("FWriteWithLength(&paramsFWriteWithLength{filename: %s, data: %s})", args[0], args[1])
+			return fmt.Sprintf("FWriteWithLength(&ParamsFWriteWithLength{Filename: %s, Data: %s})", args[0], args[1])
 		}
 		if len(args) == 3 {
-			return fmt.Sprintf("FWriteWithLength(&paramsFWriteWithLength{filename: %s, data: %s, length: %s})", args[0], args[1], args[2])
+			return fmt.Sprintf("FWriteWithLength(&ParamsFWriteWithLength{Filename: %s, Data: %s, Length: %s})", args[0], args[1], args[2])
 		}
 	case "floor":
 		if len(args) != 1 {
@@ -1990,12 +2083,12 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 		}
 		return fmt.Sprintf("List(%s)", strings.Join(args, ", "))
 	case "max":
-		if len(args) < 2 {
+		if len(args) < 1 {
 			return ""
 		}
 		return fmt.Sprintf("Max(%s)", strings.Join(args, ", "))
 	case "min":
-		if len(args) < 2 {
+		if len(args) < 1 {
 			return ""
 		}
 		return fmt.Sprintf("Min(%s)", strings.Join(args, ", "))
@@ -2009,9 +2102,12 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 		return ""
 	default:
 		if fn, ok := g.symbolTable.Functions[node.Value]; ok {
+			if node.Value == "main" {
+				return "main()"
+			}
 			args := make([]string, 0)
 			for i := 0; i < len(node.Children); i++ {
-				if i <= len(fn.Parameters) {
+				if i < len(fn.Parameters) {
 					if g.IsInterface(node.Children[i]) {
 						if parameter := fn.Parameters[i]; parameter.ParamType != "interface{}" && parameter.ParamType != "" {
 							args = append(args, parameter.ParamName+" : "+"Ptr("+g.GenerateGoCode(node.Children[i])+".("+parameter.ParamType+")) ")
@@ -2021,7 +2117,7 @@ func (g *Generator) generateFunctionCall(node *Node) string {
 					} else if parameter := fn.Parameters[i]; parameter.ParamType == "interface{}" {
 						args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
 					} else {
-						argument := g.ArgumentModifier(parameter.ParamType, node.Children[i])
+						argument := g.ArgumentModifier(fn.Parameters[i].ParamType, node.Children[i])
 						argument = fmt.Sprintf("Ptr(%v) ", argument)
 						args = append(args, fn.Parameters[i].ParamName+" : "+argument)
 					}
@@ -2267,19 +2363,14 @@ func (g *Generator) generateFunctionDeclaration(node *Node) string {
 func (g *Generator) generateForeachStatement(node *Node) string {
 	var builder strings.Builder
 
-	// Check if we have all required parts
 	if len(node.Children) < 2 {
 		return ""
 	}
 
 	builder.WriteString("for ")
 	typeAssertion := ""
-	// Get iterator expression
 	iterExpr := g.GenerateGoCode(node.Children[0])
 	if node.Children[0].Type == NodePointerReceiverReference {
-		if node.Children[0].Value == "svgdefs" {
-			fmt.Sprintf("dfs")
-		}
 		var path string
 		if class, ok := g.symbolTable.Classes[g.currentClass]; ok {
 			if property, ok := class.Properties[node.Children[0].Value]; ok {
@@ -2321,27 +2412,61 @@ func (g *Generator) generateForeachStatement(node *Node) string {
 			}
 		}
 	}
-	if typeAssertion != "" {
-		iterExpr = fmt.Sprintf("%s.(%s)", iterExpr, typeAssertion)
+
+	var rangeExpr string
+	if strings.HasPrefix(typeAssertion, "map[") {
+		if g.IsInterface(node.Children[0]) {
+			rangeExpr = fmt.Sprintf("%s.(%s)", iterExpr, typeAssertion)
+		} else {
+			rangeExpr = iterExpr
+		}
+	} else if strings.HasPrefix(typeAssertion, "[]") {
+		if g.IsInterface(node.Children[0]) && g.Type(node.Children[0]) != typeAssertion {
+			rangeExpr = fmt.Sprintf("ToSlice(%s)", iterExpr)
+		} else {
+			rangeExpr = iterExpr
+		}
 	} else {
-		iterExpr = fmt.Sprintf("%s.([]interface{})", iterExpr)
+		rangeExpr = fmt.Sprintf("ToSlice(%s)", iterExpr)
 	}
 
-	// Handle key and value variables
+	coerceLoopVar := func(varName string, tempName string) string {
+		vType := g.getVariableTypeFromSymbol(varName)
+		switch vType {
+		case "int":
+			return fmt.Sprintf("SafeToInt(%s)", tempName)
+		case "float64":
+			return fmt.Sprintf("SafeToFloat64(%s)", tempName)
+		case "string":
+			return fmt.Sprintf("SafeToString(%s)", tempName)
+		case "bool":
+			return fmt.Sprintf("SafeBoolAssert(%s)", tempName)
+		default:
+			return tempName
+		}
+	}
+
+	var assignHeader string
 	if len(node.Children) > 3 {
-		// Has both key and value
 		key := strings.TrimPrefix(node.Children[1].Value, "$")
 		val := strings.TrimPrefix(node.Children[2].Value, "$")
-		builder.WriteString(fmt.Sprintf("%s, %s = range %s", key, val, iterExpr))
+		builder.WriteString(fmt.Sprintf("_k, _v := range %s {\n", rangeExpr))
+		g.indentLevel++
+		assignHeader = fmt.Sprintf("%s%s = %s\n%s%s = %s\n",
+			g.indent(), key, coerceLoopVar(key, "_k"),
+			g.indent(), val, coerceLoopVar(val, "_v"))
+		g.indentLevel--
 	} else if len(node.Children) == 3 {
-		// Has only value
 		val := strings.TrimPrefix(node.Children[1].Value, "$")
-		builder.WriteString(fmt.Sprintf("_, %s = range %s", val, iterExpr))
+		builder.WriteString(fmt.Sprintf("_, _v := range %s {\n", rangeExpr))
+		g.indentLevel++
+		assignHeader = fmt.Sprintf("%s%s = %s\n", g.indent(), val, coerceLoopVar(val, "_v"))
+		g.indentLevel--
+	} else {
+		builder.WriteString(fmt.Sprintf("range %s {\n", rangeExpr))
 	}
 
-	builder.WriteString(" {\n")
-
-	// Generate loop body
+	builder.WriteString(assignHeader)
 	if len(node.Children) > 2 {
 		g.indentLevel++
 		builder.WriteString(g.GenerateGoCode(node.Children[len(node.Children)-1]))
@@ -2539,6 +2664,14 @@ func (g *Generator) generatePointerReceiver(node *Node) string {
 			// Get type assertion (from metadata or determine it)
 			var typeAssertion string
 
+			// Dynamic container element read `$this->prop[$key]` when both property and key are interface{}
+			propResolvedType := g.getPropertyTypeFromSymbol(node.Value)
+			if len(node.Children) == 2 && g.IsInterface(child) {
+				if propResolvedType == "" || propResolvedType == "interface{}" {
+					return fmt.Sprintf("GetContainerElem(%s.%s, %s)", receiver, g.propertyNameSync[node.Value], g.GenerateGoCode(child))
+				}
+			}
+
 			// Determine type based on key type
 			isStringKey := g.isStringKeyAccess(child)
 			if isStringKey {
@@ -2557,8 +2690,7 @@ func (g *Generator) generatePointerReceiver(node *Node) string {
 				}
 			}
 			// Build the access expression with optional type assertion
-			if prop, ok := g.symbolTable.Classes[g.currentClass].Properties[node.Value]; ok &&
-				i == 1 && (strings.Contains(prop.PropertyType, "[]") || strings.Contains(prop.PropertyType, "map")) {
+			if i == 1 && (strings.Contains(propResolvedType, "[]") || strings.Contains(propResolvedType, "map")) {
 				args = append(args, fmt.Sprintf("[%s]", indexExpr))
 				continue
 			}
@@ -2591,69 +2723,83 @@ func (g *Generator) generatePointerReceiver(node *Node) string {
 
 		// Build arguments
 		args := make([]string, 0)
-		if class, ok := g.symbolTable.Classes[g.currentClass]; ok {
-			if method, ok := class.Methods[node.Value]; ok {
-				for i := 1; i < len(node.Children); i++ {
-					if i <= len(method.Parameters) {
-						if g.IsInterface(node.Children[i]) {
-							if parameter := method.Parameters[i-1]; parameter.ParamType != "interface{}" && parameter.ParamType != "" {
-								args = append(args, parameter.ParamName+" : "+"Ptr("+g.GenerateGoCode(node.Children[i])+".("+parameter.ParamType+")) ")
-							} else {
-								args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
-							}
-						} else if parameter := method.Parameters[i-1]; parameter.ParamType == "interface{}" {
-							args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
-						} else {
-							argument := g.ArgumentModifier(parameter.ParamType, node.Children[i])
-							argument = fmt.Sprintf("Ptr(%v) ", argument)
-							args = append(args, method.Parameters[i-1].ParamName+" : "+argument)
+		var targetClass *ClassSymbol
+		if class, ok := g.symbolTable.Classes[g.currentClass]; ok && node.Type == NodePointerReceiverReference {
+			targetClass = class
+		} else if len(node.Children) > 0 && node.Children[0] != nil {
+			recvType := strings.TrimPrefix(g.Type(node.Children[0]), "*")
+			if recvType == "" {
+				if fn, ok := g.symbolTable.Functions[g.currentMethod]; ok && fn.LocalVariables != nil {
+					if lv, ok := fn.LocalVariables[node.Children[0].Value]; ok {
+						recvType = strings.TrimPrefix(lv.VarType, "*")
+					}
+				} else if cls, ok := g.symbolTable.Classes[g.currentClass]; ok {
+					if m, ok := cls.Methods[g.currentMethod]; ok && m.LocalVariables != nil {
+						if lv, ok := m.LocalVariables[node.Children[0].Value]; ok {
+							recvType = strings.TrimPrefix(lv.VarType, "*")
 						}
 					}
 				}
 			}
-		} else if class, ok := g.symbolTable.Classes[strings.TrimPrefix(g.symbolTable.Functions[g.currentMethod].LocalVariables[node.Children[0].Value].VarType, "*")]; ok {
-			if method, ok := class.Methods[node.Value]; ok {
+			if recvType != "" {
+				targetClass = g.symbolTable.Classes[recvType]
+			} else {
+				// Fallback: find class owning this method name
+				for _, c := range g.symbolTable.Classes {
+					if _, hasM := c.Methods[node.Value]; hasM {
+						targetClass = c
+						break
+					}
+				}
+			}
+		}
+
+		if targetClass != nil {
+			if method, ok := targetClass.Methods[node.Value]; ok {
 				for i := 1; i < len(node.Children); i++ {
 					if i <= len(method.Parameters) {
+						parameter := method.Parameters[i-1]
 						if g.IsInterface(node.Children[i]) {
-							if parameter := method.Parameters[i-1]; parameter.ParamType != "interface{}" && parameter.ParamType != "" {
+							if parameter.ParamType != "interface{}" && parameter.ParamType != "" {
 								args = append(args, parameter.ParamName+" : "+"Ptr("+g.GenerateGoCode(node.Children[i])+".("+parameter.ParamType+")) ")
 							} else {
 								args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
 							}
-						} else if parameter := method.Parameters[i-1]; parameter.ParamType == "interface{}" {
+						} else if parameter.ParamType == "interface{}" {
 							args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
 						} else {
 							argument := g.ArgumentModifier(parameter.ParamType, node.Children[i])
 							argument = fmt.Sprintf("Ptr(%v) ", argument)
-							args = append(args, method.Parameters[i-1].ParamName+" : "+argument)
+							args = append(args, parameter.ParamName+" : "+argument)
 						}
 					}
 				}
 			}
 		}
+
 		if node.Type == NodePointerReceiverValue {
 			objectName := ""
-			if class, ok := g.symbolTable.Classes[g.currentClass]; ok {
-				if method, ok := class.Methods[g.currentMethod]; ok {
-					if localVar, ok := method.LocalVariables[node.Children[0].Value]; ok {
-						objectName = localVar.VarType
-					}
-				}
-			} else if function, ok := g.symbolTable.Functions[g.currentMethod]; ok {
-				if localVar, ok := function.LocalVariables[node.Children[0].Value]; ok {
-					objectName = localVar.VarType
-				}
+			if targetClass != nil {
+				objectName = targetClass.ClassName
 			}
-			if objectName == "" {
-				return fmt.Sprintf("%s.%s(&%s%sParams{%s})", node.Children[0].Value, node.Value, node.Children[0], node.Value, strings.Join(args, ", "))
-			}
-
 			method := node.Value
 			if sync, ok := g.methodNameSync[method]; ok {
 				method = sync
 			}
-			return fmt.Sprintf("%s.%s(&%s%sParams{%s})", receiver, method, strings.TrimPrefix(objectName, "*"), method, strings.Join(args, ", "))
+			recvExpr := receiver
+			if len(node.Children) > 0 && objectName != "" {
+				varName := strings.TrimPrefix(node.Children[0].Value, "$")
+				knownVarType := g.getVariableTypeFromSymbol(varName)
+				if knownVarType == "" || knownVarType == "interface{}" {
+					if topType, ok := g.topLevelVarTypes()[varName]; ok && topType != "" {
+						knownVarType = topType
+					}
+				}
+				if !strings.HasPrefix(knownVarType, "*") {
+					recvExpr = fmt.Sprintf("%s.(*%s)", receiver, objectName)
+				}
+			}
+			return fmt.Sprintf("%s.%s(&%s%sParams{%s})", recvExpr, method, strings.TrimPrefix(objectName, "*"), method, strings.Join(args, ", "))
 		}
 		return fmt.Sprintf("%s.%s(&%s%sParams{%s})", receiver, g.methodNameSync[node.Value], g.currentClass, g.methodNameSync[node.Value], strings.Join(args, ", "))
 	}
@@ -2662,10 +2808,6 @@ func (g *Generator) generatePointerReceiver(node *Node) string {
 }
 
 func (g *Generator) ArgumentModifier(paramType string, node *Node) string {
-
-	if node.Type == NodeStaticClass {
-		fmt.Sprintf("dfsaf")
-	}
 	typ := g.Type(node)
 	if arrstr := []string{"+", "-", "*", "/"}; slices.Contains(arrstr, node.Value) && typ == "" {
 		typ = "float64"
@@ -2686,31 +2828,28 @@ func (g *Generator) ArgumentModifier(paramType string, node *Node) string {
 		case "int":
 			argument = "float64(" + argument + ")"
 		case "bool":
-			argument = "boolToFloat64(" + argument + ")"
+			argument = "BoolToFloat64(" + argument + ")"
 		case "string":
 			argument = "ParseFloat(" + argument + ")"
 		}
 	} else if paramType == "int" && (typ == "float64" || typ == "bool" || typ == "string") {
-
 		switch typ {
 		case "float64":
 			argument = "int(" + argument + ")"
 		case "bool":
-			argument = "boolToInt(" + argument + ")"
+			argument = "BoolToInt(" + argument + ")"
 		case "string":
 			argument = "ParseInt(" + argument + ")"
 		}
 	} else if paramType == "bool" && (typ == "float64" || typ == "int" || typ == "string") {
 		switch typ {
 		case "float64":
-			argument = "float64ToBool(" + argument + ")"
+			argument = "Float64ToBool(" + argument + ")"
 		case "int":
-			argument = "intToBool(" + argument + ")"
+			argument = "IntToBool(" + argument + ")"
 		case "string":
 			argument = "ParseBool(" + argument + ")"
 		}
-	} else {
-		argument = argument
 	}
 	return argument
 }
@@ -2786,7 +2925,7 @@ func nodeTypeToString(nodeType NodeType) string {
 	case NodeElseStatement:
 		return "ElseStatement"
 	default:
-		return fmt.Sprintf("Unknown(%d)", nodeType)
+		return fmt.Sprintf("Unknown(%s)", nodeType)
 	}
 }
 func (g *Generator) isProcessingNode(node *Node) bool {
@@ -2889,7 +3028,7 @@ func (g *Generator) generateStaticClass(classNode *Node) string {
 }
 
 func (g *Generator) generateTernary(node *Node) string {
-	if len(node.Children) < 2 {
+	if len(node.Children) < 3 {
 		return ""
 	}
 
@@ -2897,11 +3036,17 @@ func (g *Generator) generateTernary(node *Node) string {
 	trueExpr := g.GenerateGoCode(node.Children[1])
 	falseExpr := g.GenerateGoCode(node.Children[2])
 	if g.IsInterface(node.Children[0]) {
-		condition += "SafeBoolAssert(" + condition + ")"
-	} else if g.Type(node.Children[0]) != "bool" {
+		condition = "SafeBoolAssert(" + condition + ")"
+	} else if g.Type(node.Children[0]) != "bool" && node.Children[0].Type != NodeBinaryExpression {
 		condition = "SafeBoolAssert(" + condition + ")"
 	}
-	return fmt.Sprintf("Ternary(%s,%s,%s)", condition, trueExpr, falseExpr)
+	tType := g.Type(node.Children[1])
+	fType := g.Type(node.Children[2])
+	if tType != "" && fType != "" && tType != fType {
+		trueExpr = fmt.Sprintf("interface{}(%s)", trueExpr)
+		falseExpr = fmt.Sprintf("interface{}(%s)", falseExpr)
+	}
+	return fmt.Sprintf("Ternary(%s, %s, %s)", condition, trueExpr, falseExpr)
 }
 
 func (g *Generator) generateUnaryExpression(node *Node) string {
@@ -3063,7 +3208,7 @@ func (g *Generator) generateParameterInit(node *Node) string {
 	paramValue := typ
 
 	str := fmt.Sprintf("\n    if params.%v == nil{\n            %v = %v\n    }else{\n            %v = *params.%v\n    }\n ", paramName, paramName, paramValue, paramName, paramName)
-	return fmt.Sprintf(str)
+	return str
 }
 
 func ternary(cond bool, a, b any) any {
@@ -3117,6 +3262,9 @@ func (g *Generator) getPropertyTypeFromSymbol(propName string) string {
 			if prop.PropertyType != "" && prop.PropertyType != "interface{}" {
 				return prop.PropertyType
 			}
+			if prop.IsContainer && prop.ContainerType != "" {
+				return prop.ContainerType
+			}
 		}
 	}
 
@@ -3132,16 +3280,18 @@ func (g *Generator) getPropertyTypeFromSymbol(propName string) string {
 
 // Get variable type from symbol table
 func (g *Generator) getVariableTypeFromSymbol(varName string) string {
-	if g.currentClass == "" || g.currentMethod == "" {
+	if g.currentMethod == "" {
 		return ""
 	}
 
-	// Look for the variable in the current method
-	if class, exists := g.symbolTable.Classes[g.currentClass]; exists {
-		if method, exists := class.Methods[g.currentMethod]; exists {
-			if varSymbol, exists := method.LocalVariables[varName]; exists {
-				if varSymbol.VarType != "" && varSymbol.VarType != "interface{}" {
-					return varSymbol.VarType
+	// Look for the variable in the current method or function
+	if g.currentClass != "" {
+		if class, exists := g.symbolTable.Classes[g.currentClass]; exists {
+			if method, exists := class.Methods[g.currentMethod]; exists {
+				if varSymbol, exists := method.LocalVariables[varName]; exists {
+					if varSymbol.VarType != "" && varSymbol.VarType != "interface{}" {
+						return varSymbol.VarType
+					}
 				}
 			}
 		}
@@ -3153,12 +3303,14 @@ func (g *Generator) getVariableTypeFromSymbol(varName string) string {
 		}
 	}
 
-	// Check if it's a method parameter
-	if class, exists := g.symbolTable.Classes[g.currentClass]; exists {
-		if method, exists := class.Methods[g.currentMethod]; exists {
-			for _, param := range method.Parameters {
-				if param.ParamName == varName && param.ParamType != "" {
-					return param.ParamType
+	// Check if it's a method or function parameter
+	if g.currentClass != "" {
+		if class, exists := g.symbolTable.Classes[g.currentClass]; exists {
+			if method, exists := class.Methods[g.currentMethod]; exists {
+				for _, param := range method.Parameters {
+					if param.ParamName == varName && param.ParamType != "" {
+						return param.ParamType
+					}
 				}
 			}
 		}
@@ -3213,7 +3365,7 @@ func (g *Generator) IsInterface(node *Node) bool {
 	// If node is nil, it can't be an interface
 	if node == nil {
 		return false
-	} else if node.Type != NodePointerReceiverReference && node.Type != NodeVariable && node.Type != NodeFunctionCall && node.Type != NodeTernary && node.Type != NodeUnaryExpression {
+	} else if node.Type != NodePointerReceiverReference && node.Type != NodeVariable && node.Type != NodeFunctionCall && node.Type != NodeTernary && node.Type != NodeUnaryExpression && node.Type != NodeStaticClass {
 		return false
 	}
 
@@ -3271,8 +3423,19 @@ func (g *Generator) IsInterface(node *Node) bool {
 			}
 		}
 	case NodeTernary:
-		// Ternary operator
-		typeName = "interface{}"
+		if len(node.Children) >= 3 {
+			t1 := g.Type(node.Children[1])
+			t2 := g.Type(node.Children[2])
+			if t1 != "" && t1 == t2 && t1 != "interface{}" {
+				typeName = t1
+			} else {
+				typeName = "interface{}"
+			}
+		} else {
+			typeName = "interface{}"
+		}
+	case NodeStaticClass:
+		typeName = g.Type(node)
 
 	case NodeUnaryExpression:
 		// Unary expression
@@ -3443,15 +3606,19 @@ func (g *Generator) Type(node *Node) string {
 			}
 		} else {
 			// Direct variable lookup
-			if class, ok := g.symbolTable.Classes[g.currentClass]; ok {
-				if method, ok := class.Methods[g.currentMethod]; ok {
-					for _, param := range method.Parameters {
-						if param.ParamName == node.Value && param.ParamType != "" {
-							typeName = param.ParamType
+			if g.currentClass != "" {
+				if class, ok := g.symbolTable.Classes[g.currentClass]; ok {
+					if method, ok := class.Methods[g.currentMethod]; ok {
+						for _, param := range method.Parameters {
+							if param.ParamName == node.Value && param.ParamType != "" {
+								typeName = param.ParamType
+							}
 						}
-					}
-					if varSymbol, ok := method.LocalVariables[node.Value]; ok && typeName == "" {
-						typeName = varSymbol.VarType
+						if varSymbol, ok := method.LocalVariables[node.Value]; ok && typeName == "" {
+							typeName = varSymbol.VarType
+						}
+					} else if propstatic, ok := class.Properties[node.Value]; ok && propstatic.IsStatic {
+						typeName = propstatic.PropertyType
 					}
 				}
 			} else if method, ok := g.symbolTable.Functions[g.currentMethod]; ok {
@@ -3463,9 +3630,6 @@ func (g *Generator) Type(node *Node) string {
 				if varSymbol, ok := method.LocalVariables[node.Value]; ok && typeName == "" {
 					typeName = varSymbol.VarType
 				}
-			} else if propstatic, ok := class.Properties[node.Value]; ok && propstatic.IsStatic == true {
-				// Static property access
-				typeName = propstatic.PropertyType
 			}
 		}
 	case NodeStaticClass:
@@ -3573,12 +3737,44 @@ func (g *Generator) Type(node *Node) string {
 			typeName = "float64"
 		case "%":
 			typeName = "int"
-		default:
-
+		case ".":
+			typeName = "string"
+		case "==", "!=", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "AND", "OR", "XOR":
+			typeName = "bool"
 		}
-
+	case NodeTernary:
+		if len(node.Children) >= 3 {
+			t1 := g.Type(node.Children[1])
+			t2 := g.Type(node.Children[2])
+			if t1 != "" && t1 == t2 {
+				typeName = t1
+			} else {
+				typeName = "interface{}"
+			}
+		}
+	case NodeObject:
+		typeName = "*" + node.Value
+	case NodeNew:
+		if len(node.Children) > 0 {
+			typeName = "*" + node.Children[0].Value
+		}
+	case NodePointerReceiverValue:
+		if _, isMethod := node.Meta["isMethod"]; isMethod && len(node.Children) > 0 {
+			recvType := strings.TrimPrefix(g.Type(node.Children[0]), "*")
+			if cls, ok := g.symbolTable.Classes[recvType]; ok {
+				if m, ok := cls.Methods[node.Value]; ok {
+					typeName = m.ReturnType
+				}
+			}
+		} else if _, isProp := node.Meta["isProperty"]; isProp && len(node.Children) > 0 {
+			recvType := strings.TrimPrefix(g.Type(node.Children[0]), "*")
+			if cls, ok := g.symbolTable.Classes[recvType]; ok {
+				if p, ok := cls.Properties[node.Value]; ok {
+					typeName = p.PropertyType
+				}
+			}
+		}
 	}
-	// Check if the type is interface{} or []interface{}
 	return typeName
 }
 
@@ -3706,30 +3902,70 @@ func (g *Generator) generateClassConstructor(className string) string {
 	}
 }
 
+// generateClassFieldDefaults generates struct literal field initializers for non-static properties with default values.
+func (g *Generator) generateClassFieldDefaults(className string) string {
+	classSymbol, ok := g.symbolTable.Classes[className]
+	if !ok || classSymbol.ASTNode == nil {
+		return ""
+	}
+	prevClass := g.currentClass
+	g.currentClass = className
+	defer func() { g.currentClass = prevClass }()
+
+	var inits []string
+	for _, child := range classSymbol.ASTNode.Children {
+		if child == nil || child.Type != NodePropertyDeclaration {
+			continue
+		}
+		if isStatic, ok := child.Meta["static"].(bool); ok && isStatic {
+			continue
+		}
+		if len(child.Children) == 0 {
+			continue
+		}
+		defaultNode := child.Children[len(child.Children)-1]
+		if defaultNode.Type == NodeTypeHint {
+			continue
+		}
+		fieldName := g.propertyNameSync[child.Value]
+		if fieldName == "" {
+			continue
+		}
+		propType := g.getPropertyTypeFromSymbol(child.Value)
+		if defaultNode.Type == NodeArrayInit && len(defaultNode.Children) == 0 {
+			if strings.HasPrefix(propType, "map[") || strings.HasPrefix(propType, "[]") {
+				inits = append(inits, fmt.Sprintf("%s: %s{}", fieldName, propType))
+			} else {
+				inits = append(inits, fmt.Sprintf("%s: []interface{}{}", fieldName))
+			}
+			continue
+		}
+		inits = append(inits, fmt.Sprintf("%s: %s", fieldName, g.GenerateGoCode(defaultNode)))
+	}
+	return strings.Join(inits, ", ")
+}
+
 // generateConstructorWithMethod generates New* function that calls __construct
 func (g *Generator) generateConstructorWithMethod(className string, constructMethod *MethodSymbol) string {
 	var builder strings.Builder
 
-	// Get Go method name for __construct
 	constructMethodName := g.methodNameSync["__construct"]
 	if constructMethodName == "" {
-		constructMethodName = "Construct" // fallback
+		constructMethodName = "Construct"
 	}
+	defaults := g.generateClassFieldDefaults(className)
 
-	// Check if method has parameters
 	if len(constructMethod.Parameters) > 0 {
-		// Constructor with parameters
 		builder.WriteString(fmt.Sprintf("func New%s(params *%s%sParams) *%s {\n",
 			className, className, constructMethodName, className))
-		builder.WriteString(fmt.Sprintf("\tinstance := &%s{}\n", className))
+		builder.WriteString(fmt.Sprintf("\tinstance := &%s{%s}\n", className, defaults))
 		builder.WriteString(fmt.Sprintf("\tinstance.%s(params)\n", constructMethodName))
 		builder.WriteString("\treturn instance\n")
 		builder.WriteString("}\n\n")
 	} else {
-		// Constructor without parameters
 		builder.WriteString(fmt.Sprintf("func New%s() *%s {\n", className, className))
-		builder.WriteString(fmt.Sprintf("\tinstance := &%s{}\n", className))
-		builder.WriteString(fmt.Sprintf("\tinstance.%s()\n", constructMethodName))
+		builder.WriteString(fmt.Sprintf("\tinstance := &%s{%s}\n", className, defaults))
+		builder.WriteString(fmt.Sprintf("\tinstance.%s(&%s%sParams{})\n", constructMethodName, className, constructMethodName))
 		builder.WriteString("\treturn instance\n")
 		builder.WriteString("}\n\n")
 	}
@@ -3739,43 +3975,239 @@ func (g *Generator) generateConstructorWithMethod(className string, constructMet
 
 // generateDefaultConstructor generates simple New* function without __construct
 func (g *Generator) generateDefaultConstructor(className string) string {
-	return fmt.Sprintf("func New%s() *%s {\n\treturn &%s{}\n}\n\n",
-		className, className, className)
+	defaults := g.generateClassFieldDefaults(className)
+	return fmt.Sprintf("func New%s() *%s {\n\treturn &%s{%s}\n}\n\n",
+		className, className, className, defaults)
 }
 
 func (g *Generator) generateObject(node *Node) string {
+	if node == nil || node.Value == "" {
+		return ""
+	}
+	return g.buildConstructorCall(node.Value, node.Children)
+}
+
+func (g *Generator) generateNew(node *Node) string {
 	if node == nil || len(node.Children) == 0 {
 		return ""
 	}
+	className := node.Children[0].Value
+	return g.buildConstructorCall(className, node.Children[1:])
+}
 
-	// Check if the first child is a class name
-	className := node.Value
-	// Build arguments
-	args := make([]string, 0)
-	if class, ok := g.symbolTable.Classes[className]; ok {
-		if method, ok := class.Methods["__construct"]; ok {
-			for i := 0; i < len(node.Children); i++ {
-				if i <= len(method.Parameters) {
-					if g.IsInterface(node.Children[i]) {
-						if parameter := method.Parameters[i]; parameter.ParamType != "interface{}" && parameter.ParamType != "" {
-							args = append(args, parameter.ParamName+" : "+"Ptr("+g.GenerateGoCode(node.Children[i])+".("+parameter.ParamType+")) ")
+func (g *Generator) buildConstructorCall(className string, argNodes []*Node) string {
+	class, ok := g.symbolTable.Classes[className]
+	if !ok {
+		var rawArgs []string
+		for _, a := range argNodes {
+			rawArgs = append(rawArgs, g.GenerateGoCode(a))
+		}
+		return fmt.Sprintf("New%s(%s)", className, strings.Join(rawArgs, ", "))
+	}
+
+	constructMethod, hasConstruct := class.Methods["__construct"]
+	if !hasConstruct || len(constructMethod.Parameters) == 0 {
+		return fmt.Sprintf("New%s()", className)
+	}
+
+	constructMethodName := g.methodNameSync["__construct"]
+	if constructMethodName == "" {
+		constructMethodName = "__construct"
+	}
+
+	args := make([]string, 0, len(argNodes))
+	for i := 0; i < len(argNodes) && i < len(constructMethod.Parameters); i++ {
+		parameter := constructMethod.Parameters[i]
+		if g.IsInterface(argNodes[i]) {
+			if parameter.ParamType != "interface{}" && parameter.ParamType != "" {
+				args = append(args, parameter.ParamName+" : Ptr("+g.GenerateGoCode(argNodes[i])+".("+parameter.ParamType+")) ")
+			} else {
+				args = append(args, parameter.ParamName+" : InterfacePtr("+g.GenerateGoCode(argNodes[i])+") ")
+			}
+		} else if parameter.ParamType == "interface{}" {
+			args = append(args, parameter.ParamName+" : InterfacePtr("+g.GenerateGoCode(argNodes[i])+") ")
+		} else {
+			argument := g.ArgumentModifier(parameter.ParamType, argNodes[i])
+			args = append(args, fmt.Sprintf("%s : Ptr(%v) ", parameter.ParamName, argument))
+		}
+	}
+
+	return fmt.Sprintf("New%s(&%s%sParams{%s})", className, className, constructMethodName, strings.Join(args, ", "))
+}
+
+func (g *Generator) generateDoWhileStatement(node *Node) string {
+	if len(node.Children) < 2 {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString("for {\n")
+	g.indentLevel++
+	builder.WriteString(g.GenerateGoCode(node.Children[0]))
+	condNode := node.Children[1]
+	cond := ""
+	if len(condNode.Children) > 0 {
+		cond = g.GenerateGoCode(condNode.Children[0])
+	} else {
+		cond = g.GenerateGoCode(condNode)
+	}
+	builder.WriteString(fmt.Sprintf("%sif !(%s) {\n%s\tbreak\n%s}\n", g.indent(), cond, g.indent(), g.indent()))
+	g.indentLevel--
+	builder.WriteString(g.indent() + "}\n")
+	return builder.String()
+}
+
+func (g *Generator) generateThrow(node *Node) string {
+	if len(node.Children) == 0 {
+		return `panic("exception")`
+	}
+	last := node.Children[len(node.Children)-1]
+	if (last.Type == NodeObject || last.Type == NodeFunctionCall) && len(last.Children) > 0 {
+		return fmt.Sprintf("panic(%s)", g.GenerateGoCode(last.Children[0]))
+	}
+	return fmt.Sprintf("panic(%s)", g.GenerateGoCode(last))
+}
+
+func (g *Generator) generateConst(node *Node) string {
+	if len(node.Children) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("const %s = %s", node.Value, g.GenerateGoCode(node.Children[0]))
+}
+
+func (g *Generator) generateConstVar(node *Node) string {
+	if len(node.Children) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s = %s", node.Value, g.GenerateGoCode(node.Children[0]))
+}
+
+type topVarDecl struct {
+	name   string
+	goType string
+}
+
+func (g *Generator) topLevelVarTypes() map[string]string {
+	if g.symbolTable == nil || g.symbolTable.GlobalScope == nil {
+		return nil
+	}
+	out := make(map[string]string, len(g.symbolTable.GlobalScope.Variables))
+	for k, v := range g.symbolTable.GlobalScope.Variables {
+		if v != nil && v.VarType != "" {
+			out[k] = v.VarType
+		}
+	}
+	return out
+}
+
+func (g *Generator) collectTopLevelAssignedVars(stmts []*Node) []topVarDecl {
+	seen := make(map[string]string)
+	var names []string
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil {
+			return
+		}
+		if n.Type == NodeAssignmentExpression && len(n.Children) >= 2 {
+			lhs := n.Children[0]
+			rhs := n.Children[1]
+			if lhs.Type == NodeVariable && lhs.Meta["isArrayAccess"] != true {
+				name := strings.TrimPrefix(lhs.Value, "$")
+				if name != "" {
+					rhsType := g.Type(rhs)
+					if lhs.Meta["appendArray"] == true || rhs.Type == NodeArrayInit {
+						if t, ok := rhs.Meta["type"].(string); ok && t != "" {
+							rhsType = t
 						} else {
-							args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
+							rhsType = "[]interface{}"
 						}
-					} else if parameter := method.Parameters[i]; parameter.ParamType == "interface{}" {
-						args = append(args, parameter.ParamName+" : "+"InterfacePtr("+g.GenerateGoCode(node.Children[i])+") ")
-					} else {
-						argument := g.ArgumentModifier(parameter.ParamType, node.Children[i])
-						argument = fmt.Sprintf("Ptr(%v) ", argument)
-						args = append(args, method.Parameters[i].ParamName+" : "+argument)
+					}
+					if rhsType == "" {
+						rhsType = "interface{}"
+					}
+					if prev, exists := seen[name]; !exists {
+						seen[name] = rhsType
+						names = append(names, name)
+					} else if prev != rhsType {
+						seen[name] = "interface{}"
 					}
 				}
 			}
 		}
+		if n.Type == NodeForeachStatement {
+			if len(n.Children) > 3 {
+				for _, idx := range []int{1, 2} {
+					name := strings.TrimPrefix(n.Children[idx].Value, "$")
+					if name != "" {
+						if _, exists := seen[name]; !exists {
+							seen[name] = "interface{}"
+							names = append(names, name)
+						}
+					}
+				}
+			} else if len(n.Children) == 3 {
+				name := strings.TrimPrefix(n.Children[1].Value, "$")
+				if name != "" {
+					if _, exists := seen[name]; !exists {
+						seen[name] = "interface{}"
+						names = append(names, name)
+					}
+				}
+			}
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
 	}
+	for _, s := range stmts {
+		walk(s)
+	}
+	slices.Sort(names)
+	out := make([]topVarDecl, 0, len(names))
+	for _, name := range names {
+		t := seen[name]
+		if g.symbolTable != nil && g.symbolTable.GlobalScope != nil {
+			g.symbolTable.GlobalScope.Variables[name] = &VariableSymbol{
+				VarName: name,
+				VarType: t,
+			}
+		}
+		out = append(out, topVarDecl{name: name, goType: t})
+	}
+	return out
+}
 
-	// If no class found, return empty string
-	return fmt.Sprintf("New%s(&%s__constructParams{%s})", className, className, strings.Join(args, ", "))
+func binaryNeedsParens(parentOp, childOp string, isRight bool) bool {
+	pPrec := binaryPrecedence[parentOp]
+	cPrec := binaryPrecedence[childOp]
+	if pPrec == 0 || cPrec == 0 {
+		return false
+	}
+	if cPrec < pPrec {
+		return true
+	}
+	if isRight && cPrec == pPrec && (parentOp == "-" || parentOp == "/" || parentOp == "%") {
+		return true
+	}
+	return false
+}
+
+var runtimeIdentifierRegex = regexp.MustCompile(`\b(Ptr|InterfacePtr|Zero|IsZero|Ternary|SafeBoolAssert|SafeToString|SafeToInt|SafeToFloat64|BoolToFloat64|BoolToInt|Float64ToBool|IntToBool|ParseFloat|ParseInt|ParseBool|Len|SizeOf|GetContainerElem|SetContainerElem|IsSet|Unset|GetNestedPointer|ToSlice|AppendPHPArray|ArrayPush|ArrayPop|End|ArrayMerge|ArraySlice|ConvertSliceToInterface|InArray|ArraySearch|ArrayFilter|FilterParams|ArrayUnique|ArrayKeys|ArrayValues|ArrayMap|List|StrPos|ParamsStrpos|Substr|ParamsSubstr|PregMatch|ParamsPregMatch|PregMatchAll|ParamsPregMatchAll|PregReplace|ParamsPregReplace|Preg_split|ParamsPregSplit|PhpRegexToGo|Empty|Chr|IntToRoman|IsArray|IntVal|FloatVal|StrCaseCmp|Str_repeat|ConvertToString|ConvertToInt|Pack|Rand|Header|ParamsHeader|HashHmac|ParamsHashHmac|Md5|Abs|Round|ParamsRound|Floor|Max|Min|IsString|IsNumeric|IsInt|IsFloat|FunctionExists|FileGetContents|Fclose|FWriteWithLength|ParamsFWriteWithLength|Basename|Dirname|HTMLEntities|Ucwords|PREG_SPLIT_NO_EMPTY|PREG_SPLIT_DELIM_CAPTURE|PREG_OFFSET_CAPTURE|PREG_UNMATCHED_AS_NULL)\b`)
+
+func buildDynamicImports(body string) string {
+	var imports []string
+	stdPkgs := []string{"fmt", "math", "strconv", "strings", "time"}
+	for _, pkg := range stdPkgs {
+		if strings.Contains(body, pkg+".") {
+			imports = append(imports, fmt.Sprintf("\t%q", pkg))
+		}
+	}
+	if runtimeIdentifierRegex.MatchString(body) {
+		imports = append(imports, "\t. \"github.com/Raeyaan/php-to-golang-converter/phpruntime\"")
+	}
+	if len(imports) == 0 {
+		return ""
+	}
+	return "import (\n" + strings.Join(imports, "\n") + "\n)\n"
 }
 
 var variadicParamsFunction = map[string]int{

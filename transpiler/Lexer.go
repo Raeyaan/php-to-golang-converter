@@ -1,5 +1,5 @@
 // lexer.go
-package Transpiler
+package transpiler
 
 import (
 	"encoding/json"
@@ -176,13 +176,15 @@ func (l *Lexer) processToken(i int) (int, error) {
 		}
 		return i, nil
 
-	case (char == '/' && nextChar == '/' || char == '#') && !l.inString && !l.multiLineComment:
+	case ((char == '/' && nextChar == '/') || (char == '#' && nextChar != '[')) && !l.inString && !l.multiLineComment:
 		if l.current != "" {
 			l.addToken(l.determineType())
 		}
 		l.inComment = true
 		l.current = "//" // Start with the comment markers
-		i++              // Skip second slash
+		if char == '/' {
+			i++ // Skip second slash
+		}
 
 		/*	case l.multiLineComment:
 			l.current += string(char)
@@ -232,32 +234,27 @@ func (l *Lexer) processToken(i int) (int, error) {
 		}
 
 	case char == '[' && !l.inString && !l.inComment && !l.multiLineComment:
-		if l.tokens[len(l.tokens)-1].Type == TokenVariable || l.tokens[len(l.tokens)-1].Type == TokenVariableCall || l.tokens[len(l.tokens)-1].Type == TokenVariableDeclaration || l.tokens[len(l.tokens)-1].Type == TokenArrayAccess || l.tokens[len(l.tokens)-1].Type == TokenInstanceCall || l.tokens[len(l.tokens)-1].Type == TokenObjectCall || l.tokens[len(l.tokens)-1].Value == "]" {
-			if l.current != "" {
-				l.addToken(l.determineType())
-				l.current = ""
-			}
-			/*l.inArrayAccess = true
-			newIndex, arrayToken, err := l.tokenizeArrayAccess(i)
-			if err != nil {
-				return i, err
-			}
-			l.tokens = append(l.tokens, arrayToken)
-			i = newIndex - 1
-			l.inArrayAccess = false*/
+		if l.current != "" {
+			l.addToken(l.determineType())
+			l.current = ""
+		}
+		if len(l.tokens) > 0 && (l.tokens[len(l.tokens)-1].Type == TokenVariable ||
+			l.tokens[len(l.tokens)-1].Type == TokenVariableCall ||
+			l.tokens[len(l.tokens)-1].Type == TokenVariableDeclaration ||
+			l.tokens[len(l.tokens)-1].Type == TokenArrayAccess ||
+			l.tokens[len(l.tokens)-1].Type == TokenInstanceCall ||
+			l.tokens[len(l.tokens)-1].Type == TokenObjectCall ||
+			l.tokens[len(l.tokens)-1].Type == TokenStaticClassAccess ||
+			l.tokens[len(l.tokens)-1].Value == "]" ||
+			l.tokens[len(l.tokens)-1].Value == ")") {
 			l.current = string(char)
 			l.addToken(TokenSymbol)
 		} else {
-			if l.current != "" {
-				l.addToken(l.determineType())
-				l.current = ""
-			}
-			newIndex, callbackToken, err := l.tokenizeCallback(i)
-			if err != nil {
-				return i, err
-			}
-			l.tokens = append(l.tokens, callbackToken)
-			i = newIndex - 1
+			// Short array literal syntax `[...]`
+			l.tokens = append(l.tokens,
+				Token{Type: TokenArrayType, Value: "array", Position: l.position},
+				Token{Type: TokenSymbol, Value: "[", Position: l.position},
+			)
 		}
 
 	case char == '"' || char == '\'':
@@ -269,6 +266,9 @@ func (l *Lexer) processToken(i int) (int, error) {
 		l.current = string(char)
 		//r
 	case char == '$' && !l.inString && !l.inComment && !l.multiLineComment:
+		if l.current != "" {
+			l.addToken(l.determineType())
+		}
 		i++
 		if i < len(l.input) && unicode.IsDigit(rune(l.input[i])) {
 			for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
@@ -283,7 +283,12 @@ func (l *Lexer) processToken(i int) (int, error) {
 			i++
 		}
 		i = l.skipSpaces(i)
-		if i < len(l.input) && rune(l.input[i]) == '-' && rune(l.input[i+1]) == '>' {
+		prevIsVis := (len(l.tokens) >= 1 && l.tokens[len(l.tokens)-1].Type == TokenVisibility) ||
+			(len(l.tokens) >= 2 && l.tokens[len(l.tokens)-2].Type == TokenVisibility) ||
+			(len(l.tokens) >= 2 && l.tokens[len(l.tokens)-1].Type == TokenTypeHint && l.tokens[len(l.tokens)-2].Type == TokenVisibility)
+		prevIsForeachAs := len(l.tokens) >= 1 && (l.tokens[len(l.tokens)-1].Value == "as" || l.tokens[len(l.tokens)-1].Value == "AS")
+
+		if i+1 < len(l.input) && rune(l.input[i]) == '-' && rune(l.input[i+1]) == '>' {
 			i += 2
 			i = l.skipSpaces(i)
 			if l.current == "this" {
@@ -303,13 +308,13 @@ func (l *Lexer) processToken(i int) (int, error) {
 				i--
 			}
 
-		} else if i < len(l.input) && rune(l.input[i]) == '=' && rune(l.input[i+1]) == '>' {
+		} else if prevIsForeachAs && i+1 < len(l.input) && rune(l.input[i]) == '=' && rune(l.input[i+1]) == '>' {
 			l.addToken(TokenArrayKey)
 			l.current = l.input[i : i+2]
 			l.addToken(TokenSymbol)
 			i += 2
 			i = l.skipSpaces(i)
-			if rune(l.input[i]) == '$' {
+			if i < len(l.input) && rune(l.input[i]) == '$' {
 				i++
 				for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || rune(l.input[i]) == '_' || unicode.IsDigit(rune(l.input[i]))) {
 					l.current += string(l.input[i])
@@ -321,22 +326,21 @@ func (l *Lexer) processToken(i int) (int, error) {
 		} else if i < len(l.input) && rune(l.input[i]) == '(' {
 			l.addToken(TokenFunctionCall)
 			i--
-		} else if rune(l.input[i]) == ';' {
-			if l.tokens[len(l.tokens)-1].Type == TokenVisibility || l.tokens[len(l.tokens)-2].Type == TokenVisibility {
+		} else if i < len(l.input) && rune(l.input[i]) == ';' {
+			if prevIsVis {
 				l.addToken(TokenPropertyDeclaration)
 				i--
 			} else {
 				l.addToken(TokenVariableDeclaration)
 				i--
 			}
-		} else if i < len(l.input) && rune(l.input[i]) == '=' {
-			if l.tokens[len(l.tokens)-1].Type == TokenVisibility || l.tokens[len(l.tokens)-2].Type == TokenVisibility {
+		} else if i < len(l.input) && rune(l.input[i]) == '=' && (i+1 >= len(l.input) || (rune(l.input[i+1]) != '=' && rune(l.input[i+1]) != '>')) {
+			if prevIsVis {
 				l.addToken(TokenPropertyDeclaration)
 				i--
 			} else {
 				l.addToken(TokenVariableCall)
 				i--
-
 			}
 		} else {
 			l.addToken(TokenVariable)
@@ -344,7 +348,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 		}
 
 	case unicode.IsSpace(char):
-		if l.current == "function" && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
+		if l.current == "function" && len(l.tokens) > 0 && l.tokens[len(l.tokens)-1].Type == TokenVisibility && !l.inString && !l.inComment && !l.multiLineComment {
 			l.addToken(TokenFunctionDeclaration)
 
 		} else if len(l.tokens) > 0 && l.tokens[len(l.tokens)-1].Type == TokenKeyword &&
@@ -360,10 +364,26 @@ func (l *Lexer) processToken(i int) (int, error) {
 		}
 
 	case char == '#':
-		if l.current == "" {
+		if nextChar == '[' {
+			if l.current != "" {
+				l.addToken(l.determineType())
+			}
+			end := i + 2
+			depth := 1
+			for end < len(l.input) && depth > 0 {
+				if l.input[end] == '[' {
+					depth++
+				} else if l.input[end] == ']' {
+					depth--
+				}
+				end++
+			}
+			l.current = l.input[i:end]
 			if err := l.tokenizeAttribute(); err != nil {
 				return i, err
 			}
+			i = end - 1
+			return i, nil
 		}
 
 	case char == ':':
@@ -377,7 +397,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 				Position: l.position,
 			})
 			i++ // skip the next colon
-			if i+1 < len(l.input) && (l.input[i+1:i+3] == "++" || l.input[i+1:i+3] == "--") {
+			if i+2 < len(l.input) && (l.input[i+1:i+3] == "++" || l.input[i+1:i+3] == "--") {
 				l.tokens = append(l.tokens, Token{
 					Type:     TokenOperator,
 					Value:    string(rune(l.input[i+1])),
@@ -420,7 +440,7 @@ func (l *Lexer) processToken(i int) (int, error) {
 			i = newIndex
 			i--*/
 
-		} else if string(char) == "(" && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
+		} else if string(char) == "(" && len(l.tokens) > 0 && l.tokens[len(l.tokens)-1].Type == TokenFunctionDeclaration && l.current != "" {
 			methodName := l.current
 			l.addToken(TokenFunctionName)
 			l.current = string(char)
@@ -431,25 +451,52 @@ func (l *Lexer) processToken(i int) (int, error) {
 			}
 			i = index
 			l.tokens = append(l.tokens, paramTokens...)
-			if l.input[i] == ')' {
-				l.current = ""
+			if i < len(l.input) && l.input[i] == ')' {
 				l.current = ")"
 				l.addToken(TokenSymbol)
 				i++
 			} else {
-				fmt.Println(errors.New("lexer error: Expected ) got" + string(l.input[i])))
+				return i, errors.New("lexer error: Expected ) in parameter list")
 			}
 			i = l.skipSpaces(i)
-			if l.input[i] == '{' {
-				l.current = ""
+			// Support optional PHP 7/8 return type hint `: ?Type` before `{` or `;`
+			if i < len(l.input) && l.input[i] == ':' {
+				l.current = ":"
+				l.addToken(TokenSymbol)
+				i++
+				i = l.skipSpaces(i)
+				var retType strings.Builder
+				if i < len(l.input) && l.input[i] == '?' {
+					retType.WriteByte('?')
+					i++
+					i = l.skipSpaces(i)
+				}
+				for i < len(l.input) && (unicode.IsLetter(rune(l.input[i])) || unicode.IsDigit(rune(l.input[i])) || l.input[i] == '_' || l.input[i] == '|' || l.input[i] == '\\') {
+					retType.WriteByte(l.input[i])
+					i++
+				}
+				if retType.Len() > 0 {
+					l.tokens = append(l.tokens, Token{
+						Type:     TokenTypeHint,
+						Value:    retType.String(),
+						Position: l.position,
+					})
+				}
+				i = l.skipSpaces(i)
+			}
+			if i < len(l.input) && l.input[i] == '{' {
 				l.current = "{"
 				l.addToken(TokenSymbol)
 				i++
+				l.tokens = append(l.tokens, paramInit...)
+			} else if i < len(l.input) && l.input[i] == ';' {
+				l.current = ";"
+				l.addToken(TokenSymbol)
+				i++
 			} else {
-				fmt.Println(errors.New("lexer error: Expected { got" + string(l.input[index])))
+				return i, errors.New("lexer error: Expected { or ; after function signature")
 			}
 
-			l.tokens = append(l.tokens, paramInit...)
 			i = l.skipSpaces(i)
 			i--
 			return i, nil
@@ -900,7 +947,7 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int, methodName string) (i
 					l.DefaultParamSymbolTable[methodName][paramName] = arrayValue
 					paramInit = append(paramInit, Token{
 						Type:     TokenParameterInit,
-						Value:    fmt.Sprintf("%s := %s", paramName, arrayValue),
+						Value:    fmt.Sprintf("%s = %s", paramName, arrayValue),
 						Position: l.position,
 					})
 				}
@@ -966,22 +1013,13 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int, methodName string) (i
 			inType = true
 
 		case char == '$':
-			// Handle parameter names
+			// Any identifier preceding `$paramName` in a parameter list is a PHP type hint
 			if l.current != "" {
-				// If we have accumulated content, it's a type hint
-				if inType {
-					paramTokens = append(paramTokens, Token{
-						Type:     TokenTypeHint,
-						Value:    l.current,
-						Position: l.position,
-					})
-				} else {
-					paramTokens = append(paramTokens, Token{
-						Type:     TokenParameter,
-						Value:    l.current,
-						Position: l.position,
-					})
-				}
+				paramTokens = append(paramTokens, Token{
+					Type:     TokenTypeHint,
+					Value:    l.current,
+					Position: l.position,
+				})
 				l.current = ""
 			}
 			inType = false
@@ -1077,20 +1115,14 @@ func (l *Lexer) tokenizeFunctionParameters(startIndex int, methodName string) (i
 
 		case unicode.IsSpace(char):
 			if l.current != "" && !l.inString {
-				if inType {
-					paramTokens = append(paramTokens, Token{
-						Type:     TokenTypeHint,
-						Value:    l.current,
-						Position: l.position,
-					})
-				} else {
-					paramTokens = append(paramTokens, Token{
-						Type:     TokenParameter,
-						Value:    l.current,
-						Position: l.position,
-					})
-				}
+				// Bare words inside `(...)` before `$` are parameter type hints (PHP parameter names start with `$`)
+				paramTokens = append(paramTokens, Token{
+					Type:     TokenTypeHint,
+					Value:    l.current,
+					Position: l.position,
+				})
 				l.current = ""
+				inType = false
 			}
 
 		default:
@@ -1114,6 +1146,14 @@ func (l *Lexer) tokenizeParameterValue(startIndex int) (int, string, error) {
 		char := rune(l.input[i])
 
 		switch {
+		case char == '[' && !inString && valueStr == "":
+			i++
+			newIndex, arrayValue, err := l.tokenizeDefaultArrayValue(i)
+			if err != nil {
+				return i, "", err
+			}
+			return newIndex, arrayValue, nil
+
 		case char == '(' && !inString:
 			if valueStr == "array" {
 				i++
@@ -1238,34 +1278,31 @@ func (l *Lexer) tokenizeDefaultArrayValue(startIndex int) (int, string, error) {
 				}
 			}
 
-		case char == ')' && !inString:
+		case (char == ')' || char == ']') && !inString:
 			depth--
+			if depth > 0 {
+				if isAssociative {
+					associativeArrayValue.WriteRune(char)
+				} else {
+					arrayValue.WriteRune(char)
+				}
+				i++
+				continue
+			}
 			if isAssociative {
 				associativeArrayValue.WriteString("}")
-				return i + 1, associativeArrayValue.String(), nil
-				/*ty, err := parseArrayString(associativeArrayValue.String())
-				if err != nil {
-					return i, "", err
+				raw := associativeArrayValue.String()
+				if ty, err := parseArrayString(raw); err == nil && ty != "" && ty != "any" {
+					return i + 1, strings.Replace(raw, "interface{}", ty, 1), nil
 				}
-				if ty == "any" || ty == "" {
-					return i + 1, associativeArrayValue.String(), nil
-				} else {
-					s := strings.Replace(associativeArrayValue.String(), "interface{}", ty, 1)
-					return i + 1, s, nil
-				}*/
+				return i + 1, raw, nil
 			}
 			arrayValue.WriteString("}")
-			return i + 1, arrayValue.String(), nil
-			/*ty, err := parseArrayString(arrayValue.String())
-			if err != nil {
-				return i, "", err
+			raw := arrayValue.String()
+			if ty, err := parseArrayString(raw); err == nil && ty != "" && ty != "any" {
+				return i + 1, strings.Replace(raw, "any", ty, 1), nil
 			}
-			if ty == "any" || ty == "" {
-				return i + 1, arrayValue.String(), nil
-			} else {
-				s := strings.Replace(arrayValue.String(), "any", ty, 1)
-				return i + 1, s, nil
-			}*/
+			return i + 1, raw, nil
 
 		case char == '"' || char == '\'':
 			if inString {
@@ -1569,16 +1606,16 @@ func (l *Lexer) tokenizeAttribute() error {
 		return nil
 	}
 
-	// Add the attribute start token
+	raw := l.current[2:] // Save content after #[ before addToken clears l.current
+	l.current = "#["
 	l.addToken(TokenAttributeStart)
-	l.current = l.current[2:] // Remove #[ prefix
 
 	depth := 1
 	inString := false
 	var attributeContent strings.Builder
 
-	for i := 0; i < len(l.current); i++ {
-		char := rune(l.current[i])
+	for i := 0; i < len(raw); i++ {
+		char := rune(raw[i])
 
 		switch char {
 		case '[':
@@ -1591,13 +1628,12 @@ func (l *Lexer) tokenizeAttribute() error {
 			if !inString {
 				depth--
 				if depth == 0 {
-					// We've found the end of the attribute
 					l.tokens = append(l.tokens, Token{
 						Type:     TokenAttribute,
 						Value:    attributeContent.String(),
 						Position: l.position,
 					})
-					l.current = l.current[i+1:]
+					l.current = raw[i+1:]
 					return nil
 				}
 			}
@@ -1922,7 +1958,7 @@ func (l *Lexer) tokenizeArrayAccess(startIndex int) (int, Token, error) {
 }
 
 func (l *Lexer) skipSpaces(i int) int {
-	for l.input[i] == ' ' || l.input[i] == '\t' || l.input[i] == '\n' || l.input[i] == '\r' {
+	for i < len(l.input) && (l.input[i] == ' ' || l.input[i] == '\t' || l.input[i] == '\n' || l.input[i] == '\r') {
 		i++
 	}
 	return i

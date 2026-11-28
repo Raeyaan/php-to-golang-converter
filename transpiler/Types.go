@@ -1,4 +1,4 @@
-package Transpiler
+package transpiler
 
 // Node types
 type NodeType string

@@ -1,0 +1,24 @@
+# IDE & editor directories
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Compiled binaries & test artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/transpile
+.tmp-e2e-*
+
+# Transpiler debug / scratch outputs
+tokens.txt
+output.txt
+AST.txt
+src/tokens.txt
+src/output.txt
+src/AST.txt
